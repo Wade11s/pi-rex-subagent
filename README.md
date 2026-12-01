@@ -42,7 +42,8 @@ Install the pi-rex-subagent extension for me:
 | Queue a follow-up | `send <handle> --queue "text"` waits until the running turn ends |
 | Steer a running turn | `send <handle> --steer "text"` injects into the running agent |
 | Interrupt and replace | `send <handle> --interrupt "text"` aborts the turn, then starts a new prompt |
-| Result | `wait` reports the turn count; once the OS process has ended it reports the real exit code; `logs` renders the session transcript |
+| Result | `wait`/`rex_wait` reports the turn count; once the OS process has ended it reports the real exit code; `logs`/`rex_logs` renders the session transcript |
+| Inspection | `rex_list`, `rex_status` and `rex_logs` read runs, lifecycle detail and transcripts without a shell trip or a usage observation |
 | Usage accounting | Parent tools return durable child Usage deltas and branch-local cursors through Pi's standard tool results |
 | Survival | Rex owns the process, so agents keep running when Pi quits |
 | Isolation | `--tools`, `--exclude-tools`, `--no-extensions`, `--no-skills`, `--no-context-files`, `--no-mcp` |
@@ -165,6 +166,35 @@ system` to restore terminal-adaptive colors.
 Every command accepts `--json`. Exit codes: `0` ok, `1` failure or wait
 timeout, `2` usage, `3` Rex unavailable.
 
+JSON output uses the canonical lifecycle result fields, with the same names and
+meanings for `list`, `status`, `spawn`, `send`, `wait` and `stop`:
+
+- `list` emits `RunSummary` objects and `status` one `RunDetail`: `handle`,
+  `name`, `group`, `state`, `agentState`, `processState`, `processExitCode`,
+  `turn`, the model fields, `cwd` and the Rex ids; `status` adds `error`,
+  `stopError` and `detail`.
+- `spawn` emits the handle, name, session/window/block ids and `reusedBatch`;
+  `send` emits `message`, `delivery`, `queuedBehindRunningTurn` and
+  `unconfirmed`; `wait` and `stop` emit arrays of their canonical outcomes.
+
+It carries no Usage delta and no accounting cursor: those stay in parent tool
+results. `logs --json` returns `{ "handle", "messages", "text" }`, where
+`messages` are the structured `role`/`turn`/`text` entries and `text` is
+exactly what plain `logs` prints; with `--tail` the object also carries `tail`
+with the applied line limit. The legacy tail window counts newline-separated
+segments, including the trailing empty segment, so `--tail N` prints N−1 visible
+lines: `--tail 1` prints nothing and `--tail 2` prints the last visible line.
+The same window selects `messages`, and a message that begins before it is kept
+whole when it contributes visible text to that window. `rex_logs` and the CLI
+reject a `tail` that is not a positive integer.
+
+`wait` and `stop` are lifecycle and management commands. They do not observe
+Usage and never advance the parent's accounting cursors — only the parent tools
+do. `stop --remove` and `prune` delete run records, which can strand an
+unobserved snapshot, so neither is a substitute for accounting-aware
+`rex_stop`. `open`, `prune`, `doctor` and `setup` are explicit user or
+administrative commands; no Pi tool exposes them.
+
 ### Incremental waits
 
 Default `wait <handle>...` keeps its all-settled behavior. When handling several
@@ -192,7 +222,10 @@ Pi session.
 `spawn --env KEY=VALUE` (repeatable) exports extra variables into the child.
 The child environment is minimal by design — it inherits only `PATH`, `HOME`
 and `PI_CODING_AGENT_DIR` — so anything else the task needs (tokens, config
-locations) must be passed explicitly with `--env`.
+locations) must be passed explicitly with `--env`. The extra pairs are applied
+after those built-ins, so they can override `PATH`, `HOME` or
+`PI_CODING_AGENT_DIR`. Keys must be shell identifiers
+(`[A-Za-z_][A-Za-z0-9_]*`).
 
 `send` refuses runs that are `stopped`, `gone` or `exited`: nothing would ever
 consume the message. When Rex cannot be reached to confirm the process, the
@@ -234,6 +267,62 @@ A run that dies before its first turn or mid-turn resolves as `exited` with the
 real exit code instead of hanging until the timeout. A run whose stop was
 requested but not yet completed shows `stopping`: it becomes `stopped` only
 once the process really ended or Rex confirmed the close.
+
+## Parent tools
+
+A parent agent runs the normal delegation workflow through Pi tools, without a
+shell trip: `rex_spawn` → `rex_wait`/`rex_observe` → `rex_status`/`rex_logs` →
+`rex_send` → `rex_stop`. The CLI remains the scripting and management surface.
+Both read the same record, status and probe, and both publish the same
+canonical lifecycle fields.
+
+| Tool | Purpose |
+| --- | --- |
+| `rex_spawn` | Launch a direct child and record its zero usage baseline |
+| `rex_list` | List this parent session's runs, or every parent's with `all: true` |
+| `rex_status` | Read one run's display state, turn state, process state, exit code and errors |
+| `rex_logs` | Read one run's transcript; `tail` keeps the last N newline segments (N−1 visible lines) |
+| `rex_send` | Send with `auto`, `steer`, `queue` or `interrupt` delivery; does not observe usage |
+| `rex_wait` | Reconcile lifecycle state, then observe every requested handle |
+| `rex_observe` | Collect newly published usage without waiting |
+| `rex_adopt` | Claim an unowned run, or establish a baseline for a same-parent CLI-created run |
+| `rex_stop` | Stop, collect final usage, and remove records only after accounting succeeds |
+
+`rex_list`, `rex_status` and `rex_logs` are read-only inspection: they never
+observe Usage, claim accounting ownership or mutate a run. Their details are the
+same `RunSummary`, `RunDetail` and transcript objects that `list --json`,
+`status --json` and `logs --json` print.
+
+Accounting-aware tool results keep the accounting cursors in `details` and add
+the canonical lifecycle data beside them: `rex_spawn` includes its
+`SpawnOutcome` under `details.spawn`, and `rex_stop` keeps the legacy `stopped`
+object plus `removed` field while adding the canonical `outcome`.
+
+`open`, `prune`, `doctor` and `setup` stay outside the model-callable workflow.
+`open` changes what the Rex app shows, `prune` deletes records, and
+`doctor`/`setup` report or repair the installation; run them only as explicit
+user or administrative actions.
+
+### Spawn controls
+
+`rex_spawn` takes one primary `prompt`. Repeatable `spawn --prompt` stays a CLI
+convenience for scripted launches. The shared controls — `name`, `provider`,
+`model`, `thinking`, `theme`, `cwd`, `group`, `batch`, `tools`, `excludeTools`
+and `allowNested` — launch the same child through either surface.
+
+The tool also exposes the remaining child-launch controls:
+
+- `files`: paths appended to the prompt as `--- <path> ---` sections; relative
+  paths resolve against the parent's `cwd` for the tool;
+- `extraEnv`: extra environment variables, because a child inherits only
+  `PATH`, `HOME` and `PI_CODING_AGENT_DIR`; these pairs are applied after those
+  built-ins and may override them;
+- `noExtensions`, `noSkills`, `noContextFiles`, `noMcp`: start the child
+  without extensions, skills, context files or MCP servers.
+
+`--pi` and parent session identity stay CLI- or context-owned: a tool caller
+cannot choose an arbitrary Pi executable or spoof the parent session that owns
+the run.
 
 ## Usage accounting
 
@@ -282,7 +371,7 @@ and the observation-time V1 limitation for Goal consumers.
   inbox/.lock       held while a sender allocates the next index
   status.json       {"state":"starting|busy|idle|stopped","turn":N,"transport":"tui"}
   usage.json        cumulative selected-branch Usage, generation, sequence, final marker
-  sessions/         the child Pi session JSONL; `logs` renders it
+  sessions/         the child Pi session JSONL; `logs`/`rex_logs` render it
   stop              sentinel: the child aborts, publishes final usage, and shuts down
   child.err.log     delivery diagnostics
 ```

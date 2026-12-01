@@ -8,7 +8,7 @@ import {
 	listRuns,
 	openRun,
 	pruneRuns,
-	readLog,
+	readTranscript,
 	sendMessage,
 	stopRun,
 	waitOutcomeOk,
@@ -1487,7 +1487,7 @@ test("queueMessage is what the supervisor reads", async () => {
 	}
 });
 
-test("readLog renders the child session and honours --tail", async () => {
+test("readTranscript renders the child session and honours --tail", async () => {
 	const temp = tempEnv();
 	try {
 		const run = runDir("abc123", temp.env);
@@ -1501,8 +1501,9 @@ test("readLog renders the child session and honours --tail", async () => {
 				"",
 			].join("\n"),
 		);
-		assert.equal(readLog("abc123", {}, temp.env), "=== prompt 1 ===\ndo it\n\n=== answer 1 ===\ndone\n");
-		assert.deepEqual(readLog("abc123", { tail: 1 }, temp.env).split("\n"), [""]);
+		assert.equal(readTranscript("abc123", {}, temp.env).text, "=== prompt 1 ===\ndo it\n\n=== answer 1 ===\ndone\n");
+		assert.equal(readTranscript("abc123", { tail: 1 }, temp.env).text, "");
+		assert.equal(readTranscript("abc123", { tail: 2 }, temp.env).text, "done\n");
 	} finally {
 		temp.cleanup();
 	}

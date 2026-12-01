@@ -1,8 +1,10 @@
+import { resolve } from "node:path";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { UsageObserver, accountingDetails, type AccountingDetails, type AccountingKind } from "./accounting.ts";
+import { spawnOutcome, stopOutcome, waitOutcomeEntries, type SpawnOutcome } from "./contracts.ts";
 import { FinalizeStopError, finalizeStop, terminalHandlesOf } from "./finalize-stop.ts";
-import { asSpawnOptions, spawnRun, type SpawnOptions, type SpawnResult } from "./launch.ts";
+import { UsageError, asSpawnOptions, spawnRun, type SpawnOptions, type SpawnResult } from "./launch.ts";
 import {
 	describeRun,
 	stopRun,
@@ -14,8 +16,9 @@ import {
 	type WaitResult,
 } from "./lifecycle.ts";
 import { removeRun, updateRecord } from "./record.ts";
-import { spawnRowsFor } from "./spawn-spec.ts";
+import { spawnParameters, spawnRowsFor } from "./spawn-spec.ts";
 import { DEFAULT_FINALIZATION_WAIT_MS } from "./stop-policy.ts";
+import { errorResult as toolErrorResult, textResult } from "./tool-result.ts";
 
 export interface AccountingToolDeps {
 	env?: NodeJS.ProcessEnv;
@@ -30,51 +33,52 @@ export interface AccountingToolDeps {
 	sleep?: (ms: number) => Promise<void>;
 }
 
-function textResult(text: string, details: AccountingDetails, usage?: import("@earendil-works/pi-ai").Usage): AgentToolResult<AccountingDetails> {
-	return {
-		content: [{ type: "text", text }],
-		details,
-		...(usage ? { usage } : {}),
-	};
+/** The spawn result's canonical lifecycle data, additive to its accounting details. */
+interface SpawnToolDetails extends AccountingDetails {
+	spawn: SpawnOutcome;
 }
 
 function errorResult(error: unknown, kind: AccountingKind, parentSessionId: string): AgentToolResult<AccountingDetails> {
-	return {
-		content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-		details: accountingDetails(kind, parentSessionId, []),
-		isError: true,
-	};
+	return toolErrorResult(error, accountingDetails(kind, parentSessionId, []));
 }
 
 /**
- * The `rex_spawn` parameters: the rows the tool surface exposes, with the
- * required one leading.
+ * The `rex_spawn` parameters come from the spawn declaration in `spawn-spec.ts`;
+ * this module only maps the tool's values onto `SpawnOptions`.
  */
-const spawnParameters = Type.Object(
-	Object.fromEntries(
-		spawnRowsFor("tool")
-			.toSorted((left, right) => Number(right.required === true) - Number(left.required === true))
-			.map((row) => [
-				row.toolName ?? row.field,
-				row.arg === undefined ? Type.Optional(Type.Boolean()) : row.required === true ? Type.String() : Type.Optional(Type.String()),
-			]),
-	),
-);
 
 /**
- * The `rex_spawn` parameters as spawn options. A `message` row carries the one
- * prompt a call takes; `files` stays empty because the tool takes no files, and
- * the working directory falls back to the caller's.
+ * The `rex_spawn` parameters as spawn options. The primary `prompt` must be one
+ * string, `files` is a list resolved against the parent's cwd, an `env` row
+ * arrives as one object of pairs, and the working directory falls back to the
+ * caller's. Relative files resolve against the parent session's cwd, not the
+ * process cwd, because Pi never changes the process directory when a session is
+ * resumed elsewhere.
  */
 function spawnOptionsFromTool(params: Record<string, unknown>, cwd: string, parentSessionId: string): SpawnOptions {
-	const options: Record<string, unknown> = { files: [], parentSessionId };
+	const options: Record<string, unknown> = { parentSessionId };
 	for (const row of spawnRowsFor("tool")) {
 		const value = params[row.toolName ?? row.field];
 		if (value === undefined) continue;
-		options[row.field] = row.kind === "message" ? [value] : value;
+		if (row.field === "files") options.files = promptFiles(value, cwd);
+		else if (row.field === "prompts") options.prompts = primaryPrompt(value);
+		else options[row.field] = value;
 	}
+	options.files ??= [];
 	options.cwd ??= cwd;
 	return asSpawnOptions(options);
+}
+
+/** The tool's one primary prompt, enforced here because a direct harness bypasses Pi's schema. */
+function primaryPrompt(value: unknown): string[] {
+	if (typeof value !== "string") throw new UsageError("rex_spawn takes one primary prompt as a string");
+	return [value];
+}
+
+/** A file list resolved against the parent session's cwd. */
+function promptFiles(value: unknown, cwd: string): string[] {
+	const entries = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+	return entries.filter((entry): entry is string => typeof entry === "string").map((file) => resolve(cwd, file));
 }
 
 export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDeps = {}): void {
@@ -104,7 +108,8 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 			let spawned: SpawnResult | undefined;
 			try {
 				spawned = await launch(spawnOptionsFromTool(params, ctx.cwd, parentSessionId));
-				const details = await observer.recordSpawn(parentSessionId, spawned.handle);
+				const accounting = await observer.recordSpawn(parentSessionId, spawned.handle);
+				const details: SpawnToolDetails = { ...accounting, spawn: spawnOutcome(spawned) };
 				return textResult(`Spawned Rex subagent ${spawned.handle}. Use rex_wait or rex_observe before accepting its result.`, details);
 			} catch (error) {
 				if (!spawned) return errorResult(error, "spawn", parentSessionId);
@@ -177,7 +182,7 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 				const missing = observed.details.runs.filter((run) => run.snapshot === "missing");
 				return textResult(
 					JSON.stringify({
-						outcomes,
+						outcomes: waitOutcomeEntries(outcomes),
 						...(missing.length > 0
 							? {
 									diagnostics: missing.map((run) => ({
@@ -231,10 +236,14 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 						...(deps.sleep ? { sleep: deps.sleep } : {}),
 					},
 				);
+				// The canonical stop outcome is shared with CLI JSON, while `stopped`
+				// and `removed` keep the legacy model-facing payload for existing agents.
+				const outcome = stopOutcome(result.stopped);
 				return textResult(
 					JSON.stringify({
 						stopped: result.stopped,
 						removed: result.removed,
+						outcome,
 						...(result.finalization ? { finalization: result.finalization } : {}),
 						...(result.snapshot
 							? {
@@ -251,9 +260,10 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 				);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				const outcome = error instanceof FinalizeStopError && error.stopped
-					? `\n${JSON.stringify({ stopped: error.stopped })}`
-					: "";
+				const outcome =
+					error instanceof FinalizeStopError && error.stopped
+						? `\n${JSON.stringify({ stopped: error.stopped, outcome: stopOutcome(error.stopped) })}`
+						: "";
 				return errorResult(new Error(`${message}${outcome}`), "observation", parentSessionId);
 			}
 		},

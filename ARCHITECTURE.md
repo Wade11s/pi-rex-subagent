@@ -264,13 +264,63 @@ probing command (`status`, `wait`, `list --json`) corrects it.
 
 > Why: [ADR-0010](docs/adr/0010-read-paths-cache-rex-validation.md).
 
+## Public surfaces and the accounting boundary
+
+Two surfaces share this state machine: the Pi parent tools and the
+`rex-subagent` CLI. Neither has its own lifecycle logic. `src/contracts.ts`
+pins the public shapes and adapters; `SendOutcome`, `WaitOutcomeEntry` and
+`StopOutcome` are deliberate aliases of the lifecycle results with identity
+adapters, so those three keep `src/lifecycle.ts` as their source of truth rather
+than being duplicated. Each surface still owns its human presentation and the
+tool-only accounting extension.
+
+- `rex_list`, `rex_status` and `rex_logs` are read-only inspection. They reuse
+  `listRuns`, `describeRun` and `readTranscript`, never observe Usage, never
+  claim ownership and never mutate a run. Their details are the canonical
+  `RunSummary`, `RunDetail` and transcript objects that `list --json`,
+  `status --json` and `logs --json` print.
+- `rex_spawn`, `rex_send`, `rex_wait`, `rex_observe`, `rex_adopt` and `rex_stop`
+  are accounting-aware: they own baselines, cursors, ownership and
+  finalization. Their tool results publish the same canonical lifecycle fields
+  beside the tool-only accounting details: `rex_spawn` adds its `SpawnOutcome`
+  to those details, and `rex_stop` keeps the legacy `stopped` object and
+  `removed` field while adding the canonical `StopOutcome`.
+- The CLI is the scripting and management surface. `wait` and `stop` are
+  lifecycle operations; they never advance a parent cursor and promise no final
+  observation. `stop --remove` and `prune` delete records and can bypass
+  accounting; they are not an accounting-aware removal workflow.
+- `open`, `prune`, `doctor` and `setup` have no Pi tools: they change UI, delete
+  records, or report and repair installation state, beyond model-callable
+  delegation.
+
+CLI JSON and tool lifecycle payloads use the canonical fields and adapters in
+`src/contracts.ts`. Pi's standard `usage` and the accounting cursors are
+tool-only extensions: `src/contracts.ts` deliberately has no accounting shape.
+
+> Why: [ADR-0005](docs/adr/0005-parent-owns-usage-cursors.md),
+> [ADR-0008](docs/adr/0008-finalization-is-decided-before-the-stop.md),
+> [ADR-0011](docs/adr/0011-deepen-four-shallow-seams.md).
+
 ## Logs
 
 `logs --tail N` renders only the last ~1 MB of the newest session JSONL, then
-keeps the final N lines — long sessions must not make the CLI slow or heavy.
-The transcript numbering (`=== prompt k ===`) is relative to the messages that
-were actually read; with a truncated tail, `k` starts at the first complete
-message in the window.
+keeps the final N newline-separated segments of the rendered transcript — long
+sessions must not make the CLI slow or heavy. The rendered text ends with a
+newline, so the legacy window is N−1 visible lines: `--tail 1` keeps nothing
+and `--tail 2` keeps the last visible line. A full read numbers prompts across the
+whole session. A tail read first limits bytes from the end of the session; when
+that drops earlier messages, `k` is relative to the retained byte chunk and starts
+at the first user message in that chunk (`0` before it), not at the selected line
+window.
+
+`logs` and `rex_logs` render the same transcript, and the same legacy tail
+window selects both the rendered `text` and the structured `messages`. A
+message that begins before the selected window is kept whole when it contributes
+visible text to that window, so `messages` never includes a message the window
+does not reach. `logs --json` and the `rex_logs` details carry the structured
+`role`/`turn`/`text` messages next to the rendered `text`, so automation need
+not parse the human form. `rex_logs` and the CLI reject a `tail` that is not a
+positive integer instead of silently reading the whole session.
 
 ## Command runner limits
 

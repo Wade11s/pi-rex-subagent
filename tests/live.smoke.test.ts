@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { rmSync } from "node:fs";
 import { spawnRun } from "../src/launch.ts";
-import { describeRun, listRuns, readLog, sendMessage, stopRun, waitRuns } from "../src/lifecycle.ts";
+import { describeRun, listRuns, readTranscript, sendMessage, stopRun, waitRuns } from "../src/lifecycle.ts";
 import { discoverRex, listWindows, readProgramStatus } from "../src/rex.ts";
 import { runDirFor } from "../src/record.ts";
 
@@ -76,7 +76,7 @@ test("live: a real Rex window runs a Pi TUI turn", { skip: !live }, async () => 
 		assert.equal(result.processExitCode, null);
 		const view = await describeRun(spawned.handle);
 		assert.ok(view.sessionId.startsWith("session:"));
-		const log = readLog(spawned.handle);
+		const log = readTranscript(spawned.handle).text;
 		assert.match(log, /=== prompt 1 ===/);
 		assert.match(log, /REX_OK/);
 		// Titles stay plain: no glyph prefix was added back.
@@ -132,7 +132,7 @@ test("live: a steer reaches the running TUI turn instead of queueing a new one",
 		assert.equal(result.outcome, "idle");
 		assert.equal(result.agentState, "idle");
 		assert.equal(result.processExitCode, null);
-		const log = readLog(spawned.handle);
+		const log = readTranscript(spawned.handle).text;
 		assert.match(log, /Drop the sleep/);
 		assert.match(log, /STEERED/);
 		assert.ok(!/=== answer \d+ ===\nDONE/.test(log), `steer did not reach the running turn:\n${log}`);

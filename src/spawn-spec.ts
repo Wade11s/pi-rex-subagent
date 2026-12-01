@@ -1,4 +1,5 @@
 import type { ParseArgsOptionDescriptor } from "node:util";
+import { Type, type TSchema } from "typebox";
 import type { SpawnOptions } from "./launch.ts";
 
 /**
@@ -59,6 +60,13 @@ export interface SpawnOptionRow {
 	readonly detail?: string;
 	/** Parameter name in the `rex_spawn` schema when it differs from the field. */
 	readonly toolName?: string;
+	/**
+	 * The value shape the `rex_spawn` schema gives the parameter because the
+	 * tool's syntax differs from the CLI's: files arrive as a list and env pairs
+	 * as one object. Without it the shape follows `arg`: a switch is a boolean,
+	 * anything with a value placeholder is a string.
+	 */
+	readonly toolValue?: "string[]" | "env";
 	/** The `rex_spawn` schema requires this parameter. */
 	readonly required?: true;
 	readonly surfaces: readonly SpawnSurface[];
@@ -139,17 +147,21 @@ export const SPAWN_SPEC = {
 		flag: "file",
 		arg: "<path>",
 		multiple: true,
+		toolValue: "string[]",
 		label: "Append a file to the message",
-		surfaces: ["cli"],
+		detail: "relative paths resolve against the caller's working directory; the tool uses the parent's cwd",
+		surfaces: ["cli", "tool"],
 	},
 	extraEnv: {
 		kind: "env",
 		flag: "env",
 		arg: "KEY=VALUE",
 		multiple: true,
+		toolValue: "env",
 		label: "Extra env var for the child",
-		detail: "the child inherits only PATH, HOME and PI_CODING_AGENT_DIR",
-		surfaces: ["cli"],
+		detail:
+			"the child inherits PATH, HOME and PI_CODING_AGENT_DIR, and these pairs may override them; keys must be shell identifiers",
+		surfaces: ["cli", "tool"],
 	},
 	tools: {
 		kind: "pi-flag",
@@ -172,28 +184,28 @@ export const SPAWN_SPEC = {
 		flag: "no-extensions",
 		childFlag: "--no-extensions",
 		label: "Child starts without extensions",
-		surfaces: ["cli"],
+		surfaces: ["cli", "tool"],
 	},
 	noSkills: {
 		kind: "pi-flag",
 		flag: "no-skills",
 		childFlag: "--no-skills",
 		label: "Child starts without skills",
-		surfaces: ["cli"],
+		surfaces: ["cli", "tool"],
 	},
 	noContextFiles: {
 		kind: "pi-flag",
 		flag: "no-context-files",
 		childFlag: "--no-context-files",
 		label: "Child ignores AGENTS.md / CLAUDE.md",
-		surfaces: ["cli"],
+		surfaces: ["cli", "tool"],
 	},
 	noMcp: {
 		kind: "pi-flag",
 		flag: "no-mcp",
 		childFlag: "--no-mcp",
 		label: "Child starts without MCP servers",
-		surfaces: ["cli"],
+		surfaces: ["cli", "tool"],
 	},
 	group: {
 		kind: "session",
@@ -253,6 +265,34 @@ export const SPAWN_OPTIONS: readonly SpawnOption[] = (Object.keys(SPAWN_SPEC) as
 /** The rows a surface exposes, in declaration order. */
 export function spawnRowsFor(surface: SpawnSurface): SpawnOption[] {
 	return SPAWN_OPTIONS.filter((row) => row.surfaces.includes(surface));
+}
+
+/**
+ * The `rex_spawn` parameters: the rows the tool surface exposes, with the
+ * required one leading, derived beside the declaration that defines them.
+ */
+export const spawnParameters = Type.Object(
+	Object.fromEntries(
+		spawnRowsFor("tool")
+			.toSorted((left, right) => Number(right.required === true) - Number(left.required === true))
+			.map((row) => {
+				const value = spawnParameterValue(row);
+				return [row.toolName ?? row.field, row.required === true ? value : Type.Optional(value)];
+			}),
+	),
+);
+
+/** The value one `rex_spawn` parameter takes: a file list, an env map, a switch or a string. */
+function spawnParameterValue(row: SpawnOption): TSchema {
+	const description = spawnParameterDescription(row);
+	if (row.toolValue === "string[]") return Type.Array(Type.String(), { description });
+	if (row.toolValue === "env") return Type.Record(Type.String(), Type.String(), { description });
+	return row.arg === undefined ? Type.Boolean({ description }) : Type.String({ description });
+}
+
+/** The tool-facing description, derived from the same label and detail the help text prints. */
+function spawnParameterDescription(row: SpawnOption): string {
+	return row.detail === undefined ? row.label : `${row.label}; ${row.detail}`;
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerAccountingTools } from "./accounting-tools.ts";
+import { registerInspectionTools } from "./inspection-tools.ts";
 import { describeRun, listRuns, openRun } from "./lifecycle.ts";
 import type { RunView } from "./lifecycle.ts";
 import { reconcileSetup } from "./setup.ts";
@@ -30,6 +31,7 @@ function shortState(run: RunView): string {
 
 export default function rexSubagent(pi: ExtensionAPI): void {
 	registerAccountingTools(pi);
+	registerInspectionTools(pi);
 	registerSendTool(pi);
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let widgetContext: ExtensionContext | undefined;

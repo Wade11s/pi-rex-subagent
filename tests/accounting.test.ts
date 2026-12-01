@@ -1358,6 +1358,9 @@ test("failed final observation preserves records and can be retried", async () =
 		assert.equal(failed.isError, true);
 		assert.equal(failed.usage, undefined);
 		assert.match(failed.content[0].text, /"stopped":true/);
+		const failedPayload = JSON.parse(failed.content[0].text.split("\n").at(-1) ?? "");
+		assert.equal(failedPayload.stopped.stopped, true, "the legacy stop result survives a failed finalization");
+		assert.equal(failedPayload.outcome.stopped, true, "the canonical stop outcome is additive");
 		assert.equal(existsSync(runDirFor("child1", fixture.env)), true);
 		// The run was reliably live, so the durable finalization requirement
 		// survives the failed collection: a retry cannot mistake it for dead.
@@ -2016,6 +2019,7 @@ test("rex_stop reports one consistent removed state to the model", async () => {
 		assert.deepEqual(JSON.parse(removed.content[0].text), {
 			stopped: { handle: "stop-a", stopped: true, removed: true },
 			removed: true,
+			outcome: { handle: "stop-a", stopped: true, removed: true },
 		});
 		assert.equal(existsSync(runDirFor("stop-a", fixture.env)), false);
 
@@ -2028,6 +2032,7 @@ test("rex_stop reports one consistent removed state to the model", async () => {
 		assert.deepEqual(JSON.parse(kept.content[0].text), {
 			stopped: { handle: "stop-b", stopped: true, removed: false },
 			removed: false,
+			outcome: { handle: "stop-b", stopped: true, removed: false },
 		});
 		assert.equal(existsSync(runDirFor("stop-b", fixture.env)), true);
 
@@ -2049,6 +2054,7 @@ test("rex_stop reports one consistent removed state to the model", async () => {
 		assert.deepEqual(JSON.parse(failed.content[0].text), {
 			stopped: { handle: "stop-c", stopped: true, removed: false },
 			removed: false,
+			outcome: { handle: "stop-c", stopped: true, removed: false },
 			removalError: "permission denied",
 		});
 		assert.equal(existsSync(runDirFor("stop-c", fixture.env)), true);
@@ -2288,6 +2294,14 @@ test("spawn establishes a zero baseline and observe returns only new usage", asy
 			version: 1,
 			kind: "spawn",
 			parentSessionId: "parent-1",
+			spawn: {
+				handle,
+				name: handle,
+				sessionId: `session:${handle}`,
+				windowId: `window:${handle}`,
+				blockId: `block:${handle}`,
+				reusedBatch: false,
+			},
 			runs: [
 				{
 					handle,

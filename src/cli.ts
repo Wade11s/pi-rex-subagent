@@ -4,7 +4,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsOptionDescriptor } from "node:util";
 import { RexError } from "./rex.ts";
-import { UsageError, asSpawnOptions, spawnRun, type SpawnOptions } from "./launch.ts";
+import {
+	runDetail,
+	runSummary,
+	sendOutcome,
+	spawnOutcome,
+	stopOutcomes,
+	transcriptOutput,
+	waitOutcomeEntries,
+} from "./contracts.ts";
+import { UsageError, asSpawnOptions, assertValidEnvKeys, spawnRun, type SpawnOptions } from "./launch.ts";
 import { SPAWN_OPTIONS, spawnHelp, spawnParseTable } from "./spawn-spec.ts";
 import { reconcileSetup } from "./setup.ts";
 import type { Delivery } from "./inbox.ts";
@@ -15,7 +24,7 @@ import {
 	listRuns,
 	openRun,
 	pruneRuns,
-	readLog,
+	readTranscript,
 	sendMessage,
 	stopRun,
 	waitOutcomeOk,
@@ -126,7 +135,7 @@ function color(text: string, kind: string): string {
 async function commandSpawn(values: Record<string, unknown>): Promise<number> {
 	const result = await spawnRun(spawnOptionsFromCli(values));
 	if (values.json) {
-		process.stdout.write(`${JSON.stringify({ handle: result.handle, sessionId: result.record.rex.sessionId, windowId: result.record.rex.windowId, blockId: result.record.rex.blockId, name: result.record.name, reusedBatch: result.reusedBatch })}\n`);
+		process.stdout.write(`${JSON.stringify(spawnOutcome(result))}\n`);
 	} else {
 		process.stdout.write(
 			`spawned ${result.handle} (${result.record.name}) in Rex session ${result.record.rex.sessionId}\n` +
@@ -141,7 +150,7 @@ async function commandSpawn(values: Record<string, unknown>): Promise<number> {
 async function commandList(values: Record<string, unknown>): Promise<number> {
 	const runs = await listRuns({}, { parentSessionId: values.all ? undefined : process.env.PI_SESSION_ID });
 	if (values.json) {
-		process.stdout.write(`${JSON.stringify(runs.map(stripRun), null, 2)}\n`);
+		process.stdout.write(`${JSON.stringify(runs.map((run) => runSummary(run)), null, 2)}\n`);
 		return 0;
 	}
 	if (runs.length === 0) {
@@ -156,7 +165,7 @@ async function commandStatus(values: Record<string, unknown>, positionals: strin
 	const handle = requireHandle(positionals);
 	const run = await describeRun(handle);
 	if (values.json) {
-		process.stdout.write(`${JSON.stringify({ ...stripRun(run), detail: run.detail, error: run.error, stopError: run.stopError }, null, 2)}\n`);
+		process.stdout.write(`${JSON.stringify(runDetail(run), null, 2)}\n`);
 		return 0;
 	}
 	process.stdout.write(`${printRun(run)}\n`);
@@ -176,7 +185,7 @@ async function commandWait(values: Record<string, unknown>, positionals: string[
 	const timeoutMs = parseDuration(asString(values.for));
 	const results = await waitRuns(positionals, { timeoutMs, mode: values.any === true ? "any" : "all" });
 	if (values.json) {
-		process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
+		process.stdout.write(`${JSON.stringify(waitOutcomeEntries(results), null, 2)}\n`);
 	} else {
 		for (const result of results) {
 			process.stdout.write(
@@ -200,7 +209,7 @@ async function commandSend(values: Record<string, unknown>, positionals: string[
 	else if (values["follow-up"] === true || values.queue === true) delivery = "followUp";
 	else delivery = "auto";
 	const result = await sendMessage(handle, message, { delivery });
-	if (values.json) process.stdout.write(`${JSON.stringify(result)}\n`);
+	if (values.json) process.stdout.write(`${JSON.stringify(sendOutcome(result))}\n`);
 	else {
 		process.stdout.write(
 			`message ${result.message} queued (delivery: ${result.delivery})${result.queuedBehindRunningTurn ? " (after the running turn)" : ""}${result.unconfirmed ? " (Rex unreachable; will deliver only if the agent is alive)" : ""}\n`,
@@ -211,7 +220,13 @@ async function commandSend(values: Record<string, unknown>, positionals: string[
 
 async function commandLogs(values: Record<string, unknown>, positionals: string[]): Promise<number> {
 	const handle = requireHandle(positionals);
-	const text = readLog(handle, { tail: values.tail ? Number(values.tail) : undefined });
+	const tail = parseTail(values.tail);
+	const transcript = readTranscript(handle, { tail });
+	if (values.json) {
+		process.stdout.write(`${JSON.stringify(transcriptOutput(handle, transcript, { tail }), null, 2)}\n`);
+		return 0;
+	}
+	const text = transcript.text;
 	process.stdout.write(text.endsWith("\n") || text.length === 0 ? text : `${text}\n`);
 	return 0;
 }
@@ -227,7 +242,7 @@ async function commandStop(values: Record<string, unknown>, positionals: string[
 			}),
 		);
 	}
-	if (values.json) process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
+	if (values.json) process.stdout.write(`${JSON.stringify(stopOutcomes(results), null, 2)}\n`);
 	else
 		for (const result of results) {
 			process.stdout.write(
@@ -274,26 +289,6 @@ async function commandDoctor(values: Record<string, unknown>): Promise<number> {
 	return 0;
 }
 
-function stripRun(run: RunView): Record<string, unknown> {
-	return {
-		handle: run.handle,
-		name: run.name,
-		group: run.group,
-		state: run.state,
-		agentState: run.agentState,
-		processState: run.processState,
-		processExitCode: run.processExitCode,
-		turn: run.turn,
-		provider: run.provider,
-		model: run.model,
-		thinking: run.thinking,
-		cwd: run.cwd,
-		sessionId: run.sessionId,
-		windowId: run.windowId,
-		blockId: run.blockId,
-	};
-}
-
 function parseEnvPairs(pairs: string[]): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const pair of pairs) {
@@ -301,7 +296,16 @@ function parseEnvPairs(pairs: string[]): Record<string, string> {
 		if (index <= 0) throw new CliError(`--env expects KEY=VALUE, got ${pair}`, 2);
 		env[pair.slice(0, index)] = pair.slice(index + 1);
 	}
+	assertValidEnvKeys(env);
 	return env;
+}
+
+function parseTail(value: unknown): number | undefined {
+	if (value === undefined) return undefined;
+	const raw = String(value);
+	const tail = Number(raw);
+	if (!Number.isInteger(tail) || tail <= 0) throw new CliError(`--tail expects a positive integer, got ${raw}`, 2);
+	return tail;
 }
 
 /**

@@ -149,6 +149,127 @@ test("cli end to end: spawn, wait, logs, send, stop over a fake Rex server", asy
 	}
 });
 
+test("cli logs --json returns a structured transcript and keeps the text output", async () => {
+	const fixture = setup();
+	try {
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "first task"))).stdout);
+		assert.equal((await cli(fixture.env, ["wait", spawned.handle, "--for", "20s", "--json"])).code, 0);
+
+		const plain = await cli(fixture.env, ["logs", spawned.handle]);
+		assert.equal(plain.stdout, "=== prompt 1 ===\nfirst task\n\n=== answer 1 ===\nfake answer\n");
+
+		const structured = await cli(fixture.env, ["logs", spawned.handle, "--json"]);
+		assert.equal(structured.code, 0, structured.stderr);
+		assert.deepEqual(JSON.parse(structured.stdout), {
+			handle: spawned.handle,
+			messages: [
+				{ role: "user", turn: 1, text: "first task" },
+				{ role: "assistant", turn: 1, text: "fake answer" },
+			],
+			text: "=== prompt 1 ===\nfirst task\n\n=== answer 1 ===\nfake answer\n",
+		});
+
+		const tail = await cli(fixture.env, ["logs", spawned.handle, "--tail", "2", "--json"]);
+		assert.equal(tail.code, 0, tail.stderr);
+		const plainTail = await cli(fixture.env, ["logs", spawned.handle, "--tail", "2"]);
+		const tailed = JSON.parse(tail.stdout);
+		assert.equal(tailed.handle, spawned.handle);
+		assert.equal(tailed.tail, 2);
+		assert.equal(tailed.text, plainTail.stdout, "the structured text matches plain logs --tail");
+		assert.deepEqual(tailed.messages, [{ role: "assistant", turn: 1, text: "fake answer" }]);
+
+		// The legacy window includes the trailing newline segment: tail 1 prints
+		// nothing and tail 3 keeps the answer header plus its line.
+		const empty = await cli(fixture.env, ["logs", spawned.handle, "--tail", "1"]);
+		assert.equal(empty.code, 0, empty.stderr);
+		assert.equal(empty.stdout, "");
+		const emptyJson = JSON.parse((await cli(fixture.env, ["logs", spawned.handle, "--tail", "1", "--json"])).stdout);
+		assert.equal(emptyJson.text, "");
+		assert.deepEqual(emptyJson.messages, []);
+		const header = await cli(fixture.env, ["logs", spawned.handle, "--tail", "3"]);
+		assert.equal(header.stdout, "=== answer 1 ===\nfake answer\n");
+
+		await cli(fixture.env, ["stop", spawned.handle, "--remove", "--json"]);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+const SUMMARY_KEYS = [
+	"handle",
+	"name",
+	"group",
+	"state",
+	"agentState",
+	"processState",
+	"processExitCode",
+	"turn",
+	"provider",
+	"model",
+	"thinking",
+	"cwd",
+	"sessionId",
+	"windowId",
+	"blockId",
+];
+
+/** Accounting payloads belong to Pi tool results; CLI JSON must never carry them. */
+const ACCOUNTING_KEYS = ["usage", "details", "cursors", "runs", "kind", "parentSessionId"];
+
+test("cli logs rejects a --tail that is not a positive integer as usage", async () => {
+	const fixture = setup();
+	try {
+		for (const value of ["0", "-5", "1.5", "abc", "Infinity"]) {
+			const result = await cli(fixture.env, ["logs", "missing", `--tail=${value}`]);
+			assert.equal(result.code, 2, `--tail ${value} must be a usage error`);
+			assert.match(result.stderr, /--tail expects a positive integer/);
+		}
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("cli json exposes the canonical lifecycle shapes without accounting fields", async () => {
+	const fixture = setup();
+	try {
+		const spawn = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "first task"))).stdout);
+		assert.deepEqual(Object.keys(spawn).sort(), ["blockId", "handle", "name", "reusedBatch", "sessionId", "windowId"]);
+
+		const waited = JSON.parse((await cli(fixture.env, ["wait", spawn.handle, "--for", "20s", "--json"])).stdout);
+		assert.equal(waited.length, 1);
+		assert.deepEqual(Object.keys(waited[0]).sort(), ["agentState", "handle", "outcome", "processExitCode", "state", "turn"]);
+
+		const listed = JSON.parse((await cli(fixture.env, ["list", "--all", "--json"])).stdout);
+		assert.equal(listed.length, 1);
+		for (const key of Object.keys(listed[0])) assert.ok(SUMMARY_KEYS.includes(key), `unexpected list field ${key}`);
+		for (const key of ["handle", "name", "group", "state", "processState", "processExitCode", "turn", "cwd", "sessionId", "windowId", "blockId"]) {
+			assert.ok(Object.hasOwn(listed[0], key), `list entry is missing ${key}`);
+		}
+
+		const status = JSON.parse((await cli(fixture.env, ["status", spawn.handle, "--json"])).stdout);
+		for (const key of Object.keys(status)) {
+			assert.ok([...SUMMARY_KEYS, "detail", "error", "stopError"].includes(key), `unexpected status field ${key}`);
+		}
+		for (const key of Object.keys(listed[0])) {
+			assert.deepEqual(status[key], listed[0][key], `status.${key} matches the list entry`);
+		}
+		assert.equal(status.state, "idle");
+
+		const send = JSON.parse((await cli(fixture.env, ["send", spawn.handle, "more", "--json"])).stdout);
+		assert.deepEqual(Object.keys(send).sort(), ["delivery", "message", "queuedBehindRunningTurn", "unconfirmed"]);
+
+		const stop = JSON.parse((await cli(fixture.env, ["stop", spawn.handle, "--remove", "--json"])).stdout);
+		assert.deepEqual(Object.keys(stop[0]).sort(), ["handle", "removed", "stopped"]);
+
+		for (const [name, value] of Object.entries({ spawn, wait: waited[0], list: listed[0], status, send, stop: stop[0] })) {
+			for (const key of ACCOUNTING_KEYS) assert.ok(!Object.hasOwn(value ?? {}, key), `${name} must not expose ${key}`);
+			assert.ok(!JSON.stringify(value).includes('"usage"'), `${name} must not report usage`);
+		}
+	} finally {
+		fixture.cleanup();
+	}
+});
+
 test("cli passes an explicit child theme through to Pi", async () => {
 	const fixture = setup();
 	try {
@@ -354,7 +475,7 @@ test("cli setup reports a missing PATH entry after creating the link", async () 
 test("cli stop leaves an unconfirmed stop visible and retryable", async () => {
 	const fixture = setup();
 	try {
-		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "x"))).stdout);
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "x", ["--env", "FAKE_PI_STOP=ignore"]))).stdout);
 		// Reachable server, but every management command fails.
 		const failing = { ...fixture.env, FAKE_REX_FAIL: "1" };
 		const stopped = await cli(failing, ["stop", spawned.handle, "--remove", "--json"]);

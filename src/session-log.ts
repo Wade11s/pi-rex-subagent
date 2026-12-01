@@ -6,6 +6,22 @@ export interface LogMessage {
 	text: string;
 }
 
+/** One message with the prompt number the rendered transcript prints for it. */
+export interface TranscriptMessage extends LogMessage {
+	/**
+	 * Prompt number within the messages read for this transcript; 0 before the
+	 * first user message in the read chunk. When a tail read drops earlier bytes,
+	 * numbering restarts at that chunk rather than the full session.
+	 */
+	turn: number;
+}
+
+/** The structured transcript and the rendered text `logs` prints. */
+export interface Transcript {
+	messages: TranscriptMessage[];
+	text: string;
+}
+
 function textOf(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
@@ -91,32 +107,69 @@ export function newestSessionFile(sessionsDir: string): string | undefined {
 	return best?.path;
 }
 
-function renderTranscript(messages: LogMessage[]): string {
-	const blocks: string[] = [];
-	let turn = 0;
-	for (const message of messages) {
-		if (message.role === "user") {
-			turn += 1;
-			blocks.push(`=== prompt ${turn} ===\n${message.text}`);
-			continue;
-		}
-		blocks.push(`=== answer ${turn} ===\n${message.text}`);
-	}
+function renderBlock(message: TranscriptMessage): string {
+	return message.role === "user" ? `=== prompt ${message.turn} ===\n${message.text}` : `=== answer ${message.turn} ===\n${message.text}`;
+}
+
+function renderTranscript(messages: readonly TranscriptMessage[]): string {
+	const blocks = messages.map(renderBlock);
 	return blocks.length === 0 ? "" : `${blocks.join("\n\n")}\n`;
 }
 
+/** Number the messages the way the rendered transcript does, prompts counting up. */
+function numberMessages(messages: readonly LogMessage[]): TranscriptMessage[] {
+	let turn = 0;
+	return messages.map((message) => {
+		if (message.role === "user") turn += 1;
+		return { ...message, turn };
+	});
+}
+
+/** The positive integer line limit a caller asked for, if any. */
+export function tailLineCount(value: number | undefined): number | undefined {
+	return value !== undefined && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/** Lines one rendered block occupies, trailing newline excluded. */
+function blockLines(message: TranscriptMessage): number {
+	return message.text.split("\n").length + 1;
+}
+
 /**
- * Render the child session as a transcript. The child is a normal TUI Pi, so its
- * session file is the record of what happened; nothing needs to be captured
- * from the terminal. With `tailLines`, only the end of a long session is read.
+ * The structured messages and rendered text for one window. The legacy tail
+ * counts newline-separated segments of the rendered text, including the final
+ * empty segment, so `tail: N` keeps N-1 visible lines: `tail: 1` keeps nothing
+ * and `tail: 2` keeps the last line. A message that begins before the window is
+ * kept whole only when it contributes visible text to that window.
  */
-export function transcriptFromSession(sessionsDir: string, options: { tailLines?: number } = {}): string {
+function transcriptOf(messages: readonly TranscriptMessage[], tailLines: number | undefined): Transcript {
+	const rendered = renderTranscript(messages);
+	if (tailLines === undefined) return { messages: [...messages], text: rendered };
+	if (rendered.length === 0) return { messages: [], text: "" };
+	const lines = rendered.split("\n");
+	const windowStart = Math.max(0, lines.length - tailLines);
+	const kept: TranscriptMessage[] = [];
+	let start = 0;
+	for (const message of messages) {
+		const end = start + blockLines(message) - 1;
+		if (end >= windowStart) kept.push(message);
+		start = end + 2;
+	}
+	return { messages: kept, text: lines.slice(windowStart).join("\n") };
+}
+
+/**
+ * Read the child session as a transcript. The child is a normal TUI Pi, so its
+ * session file is the record of what happened; nothing needs to be captured
+ * from the terminal. With `tailLines`, only the end of a long session is read,
+ * and the structured messages cover the same legacy window as the text: a
+ * message that begins before the window is kept whole when it contributes
+ * visible text to that window.
+ */
+export function readTranscriptFromSession(sessionsDir: string, options: { tailLines?: number } = {}): Transcript {
 	const file = newestSessionFile(sessionsDir);
-	if (!file) return "";
-	const tailLines = options.tailLines !== undefined && options.tailLines > 0 ? options.tailLines : undefined;
-	const messages = readSessionMessages(file, tailLines === undefined ? {} : { tailBytes: TAIL_READ_BYTES });
-	const text = renderTranscript(messages);
-	if (tailLines === undefined) return text;
-	const lines = text.split("\n");
-	return lines.slice(Math.max(0, lines.length - tailLines)).join("\n");
+	if (!file) return { messages: [], text: "" };
+	const tailLines = tailLineCount(options.tailLines);
+	const messages = numberMessages(readSessionMessages(file, tailLines === undefined ? {} : { tailBytes: TAIL_READ_BYTES }));
+	return transcriptOf(messages, tailLines);
 }

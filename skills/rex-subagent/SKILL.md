@@ -64,9 +64,22 @@ Use the accounting-aware `rex_spawn` tool for normal delegation:
 For a sibling test reviewer, keep `group` unchanged and set its `name` to
 `test-review`; both Tabs then belong to `rex-fix-auth-timeout`.
 
-Optional parameters include `cwd`, `provider`, `model`, `thinking`, `theme`,
-`excludeTools`, `group`, and `batch`. The tool returns the handle and an explicit
-zero usage baseline. Keep the handle: every later operation needs it.
+`rex_spawn` takes one primary `prompt`; repeatable `--prompt` is a CLI-only
+convenience for scripted launches. Optional parameters include `cwd`,
+`provider`, `model`, `thinking`, `theme`, `tools`, `excludeTools`, `group`,
+`batch` and `allowNested`, plus:
+
+- `files`: paths, relative to the parent's `cwd`, appended to the prompt as
+  `--- <path> ---` sections;
+- `extraEnv`: extra environment variables, because the child inherits only
+  `PATH`, `HOME` and `PI_CODING_AGENT_DIR`; these pairs are applied after those
+  built-ins and may override them;
+- `noExtensions`, `noSkills`, `noContextFiles`, `noMcp`: start the child
+  without extensions, skills, context files or MCP servers.
+
+`--pi` and parent session identity are CLI- or context-owned and cannot be set
+through the tool. The tool returns the handle and an explicit zero usage
+baseline. Keep the handle: every later operation needs it.
 
 - The child is an ordinary interactive Pi: it reports OSC 7501 (`working`,
   `blocked`, `done`, `error`) itself. This package never filters or disables it;
@@ -102,20 +115,29 @@ blocked, error, stopped, and exited outcomes. Use `rex_observe` with the same
 
 Widget updates and Rex notifications are for the human UI only. After `rex_wait`
 returns, read each child's complete result and independently verify its
-deliverables before presenting it as completed work. Use the full transcript for
-final results; `--tail` is only for recent progress while an agent is running:
+deliverables before presenting it as completed work. Inspection has its own
+read-only tools:
 
-```sh
-rex-subagent logs <handle>
-rex-subagent status <handle>
-# Optional progress check, not final acceptance:
-rex-subagent logs <handle> --tail 60
+| Tool | Use |
+| --- | --- |
+| `rex_list` | List this parent's runs; `all: true` includes every parent's |
+| `rex_status` | Turn state, process state, exit code, stop and launch errors |
+| `rex_logs` | The complete transcript; `tail: N` is a progress check |
+
+Call `rex_status` or `rex_logs` with one handle:
+
+```json
+{ "handle": "handle-a" }
 ```
 
-A missing or empty final response is not a completed result: inspect `status`,
-wait again or retry the read as appropriate. Logs contain only user/assistant
-text, so inspect changed files and rerun relevant tests instead of treating the
-child's summary as verification.
+Read the full `rex_logs` transcript for a final result; `tail` is only for
+recent progress while an agent is still running. `tail` must be a positive
+integer and keeps the legacy newline-segment window, so `tail: 2` is the last
+visible line. None of these tools observes
+Usage or claims ownership. A missing or empty final response is not a completed
+result: inspect `rex_status`, wait again or retry the read as appropriate. Logs
+contain only user/assistant text, so inspect changed files and rerun relevant
+tests instead of treating the child's summary as verification.
 
 `wait` reports `idle`, `stopped`, `exited`, `gone`, `failed`, or `timeout`;
 `--any` can also return `blocked` or `error` early. Exit 0 means every returned
@@ -126,16 +148,16 @@ requested run; `--any` omits pending handles. Blocked, error and timeout are
 not success. Exit code 0 before the first turn (a closed TUI or an early crash)
 is a failure, not success. An `exited` run carries the real process exit code —
 believe it over any older output. A
-timeout is not proof that the agent failed: check `status` and `logs` before
-deciding.
+timeout is not proof that the agent failed: check `rex_status` and `rex_logs`
+before deciding.
 
 A busy child is not itself a reason to interrupt; choose the delivery by
 intent below.
 
-The agent is a normal TUI. If it asks a question in assistant text, `logs` may
-show the question. Permission and authentication dialog details appear in the
-TUI, not in `logs`: ask the user to resolve those in the tab, then wait again.
-Use `status` and the `rex_wait` outcome for lifecycle state.
+The agent is a normal TUI. If it asks a question in assistant text, `rex_logs`
+may show the question. Permission and authentication dialog details appear in
+the TUI, not in `rex_logs`: ask the user to resolve those in the tab, then wait
+again. Use `rex_status` and the `rex_wait` outcome for lifecycle state.
 
 ## Follow up, queue, steer, and interrupt
 
@@ -282,6 +304,23 @@ Inside a subagent's TUI, `/back` selects the tab that spawned it. It does not
 stop or close anything, and it fails with a message when the parent was not in a
 Rex tab or when several Rex apps are connected.
 
+## Pi tools and the CLI
+
+Tools are the normal parent workflow, including inspection: spawn, list,
+status, logs, send, wait, observe, adopt and stop. The CLI is the scripting and
+management surface. It shares the lifecycle engine and the canonical JSON, but
+it does not own parent accounting:
+
+- `rex-subagent wait` and `rex-subagent stop` are lifecycle operations. They do
+  not observe Usage and never advance the parent's accounting cursors.
+- `rex-subagent stop --remove` and `rex-subagent prune` delete run records and
+  can strand an unobserved snapshot. Use the accounting-aware `rex_stop` for
+  normal cleanup; never treat CLI removal as a substitute.
+- A CLI-created run has no parent-branch baseline: call `rex_adopt` before
+  observing it.
+- `open`, `prune`, `doctor` and `setup` have no Pi tools. Run them only when the
+  user asks for that UI or administrative action.
+
 ## Rules
 
 - CLI setup runs automatically when the parent session starts. If the command
@@ -294,10 +333,12 @@ Rex tab or when several Rex apps are connected.
 - Never spawn from inside a subagent. The guard sets `PI_REX_SUBAGENT_HANDLE`;
   only pass `allowNested: true` (or the CLI's `--allow-nested`) when the user asks
   for recursion.
-- Use `rex_spawn`, `rex_send`, `rex_wait`/`rex_observe`, and `rex_stop` for the normal
-  delegation workflow. Bare CLI wait/stop/removal does not establish or advance
-  the parent's accounting cursor. If a run was created through the CLI, adopt it
-  first with `rex_adopt`.
+- Use `rex_spawn`, `rex_list`, `rex_status`, `rex_logs`, `rex_send`,
+  `rex_wait`/`rex_observe`, and `rex_stop` for the normal delegation workflow,
+  including inspection. Bare CLI wait/stop/removal does not establish or advance
+  the parent's accounting cursor, and CLI `--remove`/`prune` can bypass
+  observation. If a run was created through the CLI, adopt it first with
+  `rex_adopt`.
 - A managed child refuses session replacement, fork, and tree navigation to keep
   its cumulative accounting stream coherent; spawn a replacement run instead.
 - Report which handle produced a result. Do not present a subagent's output as
@@ -308,4 +349,5 @@ Rex tab or when several Rex apps are connected.
   block ids from `metadata.json`; never run `rex window close` or `rex kill` in a
   shell loop, and never pass an empty or guessed session id — an empty id
   addresses the caller's own session.
-- `list` shows this session's runs; add `--all` to see every run on the machine.
+- `rex_list` (or `list`) shows this session's runs; add `all: true` (or
+  `--all`) to see every run on the machine.
