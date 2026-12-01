@@ -264,6 +264,36 @@ probing command (`status`, `wait`, `list --json`) corrects it.
 
 > Why: [ADR-0010](docs/adr/0010-read-paths-cache-rex-validation.md).
 
+## Public surfaces and the accounting boundary
+
+Two surfaces share this state machine: the Pi parent tools and the
+`rex-subagent` CLI. Neither has its own lifecycle logic, and `src/contracts.ts`
+is the only place a surface decides what it publishes.
+
+- `rex_list`, `rex_status` and `rex_logs` are read-only inspection. They reuse
+  `listRuns`, `describeRun` and `readTranscript`, never observe Usage, never
+  claim ownership and never mutate a run. Their details are the canonical
+  `RunSummary`, `RunDetail` and transcript objects that `list --json`,
+  `status --json` and `logs --json` print.
+- `rex_spawn`, `rex_send`, `rex_wait`, `rex_observe`, `rex_adopt` and `rex_stop`
+  are accounting-aware: they own baselines, cursors, ownership and
+  finalization.
+- The CLI is the scripting and management surface. `wait` and `stop` are
+  lifecycle operations; they never advance a parent cursor and promise no final
+  observation. `stop --remove` and `prune` delete records and can bypass
+  accounting; they are not an accounting-aware removal workflow.
+- `open`, `prune`, `doctor` and `setup` have no Pi tools: they change UI, delete
+  records, or report and repair installation state, beyond model-callable
+  delegation.
+
+CLI JSON and tool details share the canonical lifecycle fields. Pi's standard
+`usage` and the accounting cursors are tool-only extensions: `src/contracts.ts`
+deliberately has no accounting shape.
+
+> Why: [ADR-0005](docs/adr/0005-parent-owns-usage-cursors.md),
+> [ADR-0008](docs/adr/0008-finalization-is-decided-before-the-stop.md),
+> [ADR-0011](docs/adr/0011-deepen-four-shallow-seams.md).
+
 ## Logs
 
 `logs --tail N` renders only the last ~1 MB of the newest session JSONL, then
@@ -271,6 +301,10 @@ keeps the final N lines — long sessions must not make the CLI slow or heavy.
 The transcript numbering (`=== prompt k ===`) is relative to the messages that
 were actually read; with a truncated tail, `k` starts at the first complete
 message in the window.
+
+`logs` and `rex_logs` render the same transcript. `logs --json` and the
+`rex_logs` details carry the structured `role`/`turn`/`text` messages next to
+the rendered `text`, so automation need not parse the human form.
 
 ## Command runner limits
 
