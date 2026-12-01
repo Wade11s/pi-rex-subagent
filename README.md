@@ -165,6 +165,13 @@ system` to restore terminal-adaptive colors.
 Every command accepts `--json`. Exit codes: `0` ok, `1` failure or wait
 timeout, `2` usage, `3` Rex unavailable.
 
+JSON output uses the canonical lifecycle result fields, with the same names and
+meanings for `list`, `status`, `spawn`, `send`, `wait` and `stop`. It carries no
+Usage delta and no accounting cursor: those stay in parent tool results.
+`logs --json` returns `{ "handle", "messages", "text" }`, where `messages` are
+the structured `role`/`turn`/`text` entries and `text` is exactly what plain
+`logs` prints; with `--tail` the object also names the applied line limit.
+
 ### Incremental waits
 
 Default `wait <handle>...` keeps its all-settled behavior. When handling several
