@@ -1,13 +1,14 @@
 ---
 name: rex-subagent
-description: Delegate work to Pi subagents that run as visible Pi TUIs in Rex tabs. Use for parallel reviews, independent investigations, multi-model comparisons, delegated implementation, and steering a running agent.
+description: Delegate work to Pi subagents that run as visible Pi TUIs in Rex tabs. Use for parallel reviews, independent investigations, multi-model comparisons, delegated implementation, and steering or interrupting a running agent.
 ---
 
 # Rex subagents
 
 `rex-subagent` starts a separate Pi in its own Rex tab: a real interactive TUI
 with its own Pi session, named `task — model:thinking`, highlighted by Rex while
-it works. You can read its result, queue turns, and steer a running agent.
+it works. You can read its result, queue turns, steer a running agent, or
+interrupt a running turn and replace its prompt.
 
 ## Completion is not cleanup
 
@@ -128,31 +129,50 @@ believe it over any older output. A
 timeout is not proof that the agent failed: check `status` and `logs` before
 deciding.
 
-Do not interrupt an agent that is still running unless the user asks for it.
+Do not interrupt merely because a child is busy. Use `interrupt` when the user
+asked for course correction or after reading the child's transcript shows it
+is stuck or off-track; otherwise keep waiting or use `queue`.
 
 The agent is a normal TUI. If it asks a question in assistant text, `logs` may
 show the question. Permission and authentication dialog details appear in the
 TUI, not in `logs`: ask the user to resolve those in the tab, then wait again.
 Use `status` and the `rex_wait` outcome for lifecycle state.
 
-## Follow up and steer
+## Follow up, queue, steer, and interrupt
+
+Use the parent tool when acting as the parent agent:
+
+```json
+{ "handle": "handle-a", "message": "Focus only on error handling", "delivery": "queue" }
+{ "handle": "handle-a", "message": "Stop refactoring; fix the test", "delivery": "steer" }
+{ "handle": "handle-a", "message": "Abandon this approach; inspect the failing test", "delivery": "interrupt" }
+```
+
+The CLI equivalents are:
 
 ```sh
 rex-subagent send <handle> "Focus only on the error handling"        # idle: start a new turn
+rex-subagent send <handle> --queue "Then write the summary"         # busy: deliver after the turn
 rex-subagent send <handle> --steer "Stop refactoring; fix the test"  # busy: steer the running turn
-rex-subagent send <handle> --follow-up "Then write the summary"      # busy: deliver after the turn
+rex-subagent send <handle> --interrupt "Inspect the failing test instead" # busy: abort, then new prompt
 ```
 
+`--queue` is an alias for `--follow-up`. It waits until the agent stops.
 `--steer` (and the default while the agent is busy) injects the message into the
-running turn, after its current tool calls. `--follow-up` waits until the agent
-stops. A steer does not create a new turn.
+running turn, after its current tool calls. A steer does not create a new turn.
+
+`--interrupt` aborts the current turn without stopping the run. The child keeps
+the message in its inbox until Pi settles, publishes the aborted turn's usage,
+and then sends the message as a new user prompt. It does not reset the session or
+discard messages already queued in Pi. If the current tool ignores Pi's abort
+signal, the interrupt remains pending; use `rex_stop` if the run itself must end.
 
 `send` refuses stopped, gone or exited runs — a dead run never consumes
 messages. If Rex cannot be reached, the message is still queued but marked
 `unconfirmed`.
 
-To stop an agent entirely use `rex_stop`, which aborts it. Do not try to
-interrupt by sending text.
+To stop an agent entirely use `rex_stop`, which aborts it and closes its Tab.
+Do not try to stop an agent by sending text.
 
 ## Adopt an existing run
 
@@ -262,7 +282,7 @@ Rex tab or when several Rex apps are connected.
 - Never spawn from inside a subagent. The guard sets `PI_REX_SUBAGENT_HANDLE`;
   only pass `allowNested: true` (or the CLI's `--allow-nested`) when the user asks
   for recursion.
-- Use `rex_spawn`, `rex_wait`/`rex_observe`, and `rex_stop` for the normal
+- Use `rex_spawn`, `rex_send`, `rex_wait`/`rex_observe`, and `rex_stop` for the normal
   delegation workflow. Bare CLI wait/stop/removal does not establish or advance
   the parent's accounting cursor. If a run was created through the CLI, adopt it
   first with `rex_adopt`.

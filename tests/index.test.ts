@@ -69,7 +69,7 @@ test("parent extension reconciles setup on session start and exposes manual setu
 		await handlers.get("session_start")?.({}, ctx);
 		assert.equal(existsSync(join(fixture.dir, "agent", "bin", "rex-subagent")), true);
 		assert.equal(commands.has("rex-subagent-setup"), true);
-		assert.deepEqual([...tools].sort(), ["rex_adopt", "rex_observe", "rex_spawn", "rex_stop", "rex_wait"]);
+		assert.deepEqual([...tools].sort(), ["rex_adopt", "rex_observe", "rex_send", "rex_spawn", "rex_stop", "rex_wait"]);
 
 		await commands.get("rex-subagent-setup")?.handler("", ctx);
 		assert.match(notifications.at(-1)?.message ?? "", /current|ready/i);

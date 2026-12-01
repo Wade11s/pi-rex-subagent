@@ -19,7 +19,7 @@ import { publishUsageSnapshot } from "./usage.ts";
 
 const exec = promisify(execFile);
 
-export type DeliveryMethod = "prompt" | "steer" | "followUp";
+export type DeliveryMethod = "prompt" | "steer" | "followUp" | "interrupt";
 
 /**
  * The child is a normal interactive Pi. When it is idle a queued message starts
@@ -28,7 +28,9 @@ export type DeliveryMethod = "prompt" | "steer" | "followUp";
  */
 export function planDelivery(idle: boolean, delivery: Delivery): DeliveryMethod {
 	if (idle) return "prompt";
-	return delivery === "followUp" ? "followUp" : "steer";
+	if (delivery === "followUp") return "followUp";
+	if (delivery === "interrupt") return "interrupt";
+	return "steer";
 }
 
 /**
@@ -51,6 +53,8 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 	let context: ExtensionContext | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let delivering = false;
+	/** The interrupt message stays in the inbox until the aborted run settles. */
+	let pendingInterrupt: { name: string } | undefined;
 	/** Inbox entries already reported as not being messages. */
 	const reportedIgnored = new Set<string>();
 	let stopping = false;
@@ -156,6 +160,7 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 
 	const deliver = (ctx: ExtensionContext, entry: InboxPayload): boolean => {
 		const method = planDelivery(ctx.isIdle(), entry.delivery);
+		if (method === "interrupt") return false;
 		try {
 			if (method === "prompt") pi.sendUserMessage(entry.message);
 			else pi.sendUserMessage(entry.message, { deliverAs: method });
@@ -169,8 +174,34 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 		}
 	};
 
+	const deliverPendingInterrupt = (ctx: ExtensionContext): "delivered" | "missing" | "failed" => {
+		const pending = pendingInterrupt;
+		if (!pending) return "missing";
+		const entry = readQueuedMessage(runDir, pending.name);
+		if (!entry) {
+			pendingInterrupt = undefined;
+			return "missing";
+		}
+		if (!deliver(ctx, entry)) {
+			// Keep the pending marker so the timer can retry from idle without
+			// publishing a transient idle status between attempts.
+			return "failed";
+		}
+		consumeInboxMessage(runDir, pending.name);
+		pendingInterrupt = undefined;
+		return "delivered";
+	};
+
 	const drain = (ctx: ExtensionContext): void => {
 		if (delivering) return;
+		if (pendingInterrupt) {
+			if (!ctx.isIdle()) return;
+			const result = deliverPendingInterrupt(ctx);
+			if (result === "delivered" || result === "failed") return;
+			// The file vanished externally. The run is genuinely idle, so publish
+			// before exposing that state, then continue with any later entries.
+			if (publishUsage(ctx)) writeStatus("idle");
+		}
 		delivering = true;
 		try {
 			// Ordering, parsing and the quarantine target are the inbox module's
@@ -192,6 +223,18 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 					quarantineInboxMessage(runDir, name);
 					log(`unreadable inbox message ${name}`);
 					continue;
+				}
+				if (planDelivery(ctx.isIdle(), entry.delivery) === "interrupt") {
+					// Abort first, but keep the inbox file until Pi reports the run
+					// settled. Sending the replacement prompt while the old run is
+					// still active would turn it into another queued message.
+					pendingInterrupt = { name };
+					try {
+						ctx.abort();
+					} catch (error) {
+						log(`interrupt abort failed: ${String(error)}`);
+					}
+					return;
 				}
 				if (!deliver(ctx, entry)) return;
 				consumeInboxMessage(runDir, name);
@@ -315,7 +358,17 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 			finalizeStop(ctx);
 			return;
 		}
-		if (publishUsage(ctx)) {
+		const published = publishUsage(ctx);
+		// An interrupt is one continuous busy span from the parent's point of
+		// view: aborted turn -> replacement prompt. Do not publish a transient
+		// idle status that could let rex_wait settle in between. Delivery is not
+		// gated on snapshot publication: snapshots are cumulative, and a later
+		// turn can publish the same delta.
+		if (pendingInterrupt) {
+			const result = deliverPendingInterrupt(ctx);
+			if (result === "delivered" || result === "failed") return;
+		}
+		if (published) {
 			writeStatus("idle");
 			drain(ctx);
 		}

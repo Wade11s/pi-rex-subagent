@@ -39,7 +39,9 @@ Install the pi-rex-subagent extension for me:
 | Program status | Pi reports OSC 7501 natively (`working`, `blocked`, `done`, `error`); nothing in this package filters it, so Rex's Program Activity settings decide indicator, notification, badge, and sound |
 | Model override | `--provider/--model/--thinking` map to Pi flags |
 | Follow-up turns | `send <handle> "text"` starts the next turn on the same session |
+| Queue a follow-up | `send <handle> --queue "text"` waits until the running turn ends |
 | Steer a running turn | `send <handle> --steer "text"` injects into the running agent |
+| Interrupt and replace | `send <handle> --interrupt "text"` aborts the turn, then starts a new prompt |
 | Result | `wait` reports the turn count; once the OS process has ended it reports the real exit code; `logs` renders the session transcript |
 | Usage accounting | Parent tools return durable child Usage deltas and branch-local cursors through Pi's standard tool results |
 | Survival | Rex owns the process, so agents keep running when Pi quits |
@@ -133,8 +135,9 @@ rex-subagent wait <handle>... --for 10m
 rex-subagent logs <handle> --tail 40
 
 rex-subagent send <handle> "Now summarise only the blocking issues"
+rex-subagent send <handle> --queue "Then open a PR"
 rex-subagent send <handle> --steer "Stop refactoring; fix the failing test"
-rex-subagent send <handle> --follow-up "Then open a PR"
+rex-subagent send <handle> --interrupt "Abandon this approach; inspect the failing test instead"
 
 rex-subagent open <handle>   # show the tab in a connected Rex app
 rex-subagent stop <handle> --remove
@@ -203,7 +206,15 @@ The child is an interactive Pi, so delivery reuses Pi's own semantics.
 | --- | --- | --- |
 | `send` (default) | starts a new turn | steering message: delivered after the current tool calls, before the next model call |
 | `--steer` | starts a new turn | same as the default, stated explicitly |
-| `--follow-up` | starts a new turn | delivered only after the agent stops |
+| `--follow-up` / `--queue` | starts a new turn | delivered only after the agent stops |
+| `--interrupt` | starts a new turn | aborts the current turn, then delivers a new user prompt after Pi settles |
+
+`rex_send` exposes the same choices as `delivery: "auto"`, `"steer"`,
+`"queue"`, or `"interrupt"`. `queue` maps to Pi's `followUp` delivery. An
+interrupt keeps the run and session alive, preserves the inbox file until the
+replacement prompt is handed to Pi, and does not expose a transient `idle`
+state between the abort and the new prompt. Use `rex_stop` when the run itself
+should end.
 
 `wait` reports the delivered-message count and, once the OS process has ended,
 its real exit code (from Rex, not from the child). A steer joins the running
@@ -226,12 +237,13 @@ once the process really ended or Rex confirmed the close.
 
 ## Usage accounting
 
-Use `rex_spawn`, `rex_wait`/`rex_observe`, and `rex_stop` for the normal parent
-delegation flow. These tools bridge the child's independent Pi session into the
-parent's standard tool-result `usage` and `details`: only the newly observed
-Usage delta is returned, while durable per-run cursors survive parent restart
-and selected-branch replay. Use `rex_adopt` before observing a pre-existing
-CLI-created run.
+Use `rex_spawn`, `rex_send`, `rex_wait`/`rex_observe`, and `rex_stop` for the
+normal parent delegation flow. `rex_send` controls message delivery and does not
+itself observe usage. The accounting tools bridge the child's independent Pi
+session into the parent's standard tool-result `usage` and `details`: only the
+newly observed Usage delta is returned, while durable per-run cursors survive
+parent restart and selected-branch replay. Use `rex_adopt` before observing a
+pre-existing CLI-created run.
 
 The parent extension injects the cleanup policy before each agent run and
 audits its own idle children at `agent_before_settle`. If completed Tabs remain,
@@ -265,7 +277,7 @@ and the observation-time V1 limitation for Goal consumers.
   .accounting-owner.json
                     atomic durable adoption owner claim; created at most once
   child.sh          exports the run env, then execs the Pi TUI
-  inbox/NNNN.json   {"message":"...","delivery":"auto|steer|followUp"}
+  inbox/NNNN.json   {"message":"...","delivery":"auto|steer|followUp|interrupt"}
   inbox/.seq        monotonic message counter
   inbox/.lock       held while a sender allocates the next index
   status.json       {"state":"starting|busy|idle|stopped","turn":N,"transport":"tui"}

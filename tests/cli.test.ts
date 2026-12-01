@@ -124,6 +124,18 @@ test("cli end to end: spawn, wait, logs, send, stop over a fake Rex server", asy
 		const steered = await cli(fixture.env, ["send", spawned.handle, "--steer", "change course", "--json"]);
 		assert.deepEqual(JSON.parse(steered.stdout), { message: 3, delivery: "steer", queuedBehindRunningTurn: false, unconfirmed: false });
 
+		const queued = await cli(fixture.env, ["send", spawned.handle, "--queue", "after this turn", "--json"]);
+		assert.deepEqual(JSON.parse(queued.stdout), { message: 4, delivery: "followUp", queuedBehindRunningTurn: false, unconfirmed: false });
+		const interrupted = await cli(fixture.env, ["send", spawned.handle, "--interrupt", "replace this task", "--json"]);
+		assert.deepEqual(JSON.parse(interrupted.stdout), { message: 5, delivery: "interrupt", queuedBehindRunningTurn: false, unconfirmed: false });
+		assert.deepEqual(JSON.parse(readFileSync(inboxPath(runDir(spawned.handle, fixture.env).dir, 5), "utf8")), {
+			message: "replace this task",
+			delivery: "interrupt",
+		});
+		const textSent = await cli(fixture.env, ["send", spawned.handle, "--interrupt", "replace again"]);
+		assert.equal(textSent.code, 0, textSent.stderr);
+		assert.match(textSent.stdout, /message 6 queued \(delivery: interrupt\)/);
+
 		const listed = await cli(fixture.env, ["list", "--all", "--json"]);
 		assert.equal(JSON.parse(listed.stdout).length, 1);
 
@@ -362,6 +374,17 @@ test("cli stop leaves an unconfirmed stop visible and retryable", async () => {
 		const retried = await cli(fixture.env, ["stop", spawned.handle, "--remove", "--json"]);
 		assert.equal(retried.code, 0, retried.stdout);
 		assert.equal(existsSync(run.dir), false);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("cli send rejects conflicting delivery flags before touching a run", async () => {
+	const fixture = setup();
+	try {
+		const sent = await cli(fixture.env, ["send", "missing", "--steer", "--interrupt", "hello"]);
+		assert.equal(sent.code, 2);
+		assert.match(sent.stderr, /only one of/);
 	} finally {
 		fixture.cleanup();
 	}

@@ -16,15 +16,16 @@ Use the parent tools for delegation:
 | Tool | Purpose |
 | --- | --- |
 | `rex_spawn` | Launch a direct child and record its zero baseline |
+| `rex_send` | Send with `auto`, `steer`, `queue`, or `interrupt` delivery; does not observe usage |
 | `rex_wait` | Reconcile lifecycle state, then observe every requested handle |
 | `rex_observe` | Collect newly published usage without waiting |
 | `rex_adopt` | Claim an unowned run, or establish a baseline for a same-parent CLI-created run |
 | `rex_stop` | Stop, collect final usage, and optionally remove the run records |
 
-The CLI remains useful for logs, follow-up messages, inspection, and explicit
-management. A CLI-created run has no parent-branch baseline: call `rex_adopt`
-before observing it. Do not use a CLI removal path and then expect parent-side
-attribution; deletion can strand an unobserved snapshot.
+The CLI remains useful for logs, messages, inspection, and explicit management.
+A CLI-created run has no parent-branch baseline: call `rex_adopt` before observing
+it. Do not use a CLI removal path and then expect parent-side attribution;
+deletion can strand an unobserved snapshot.
 
 A successful observation stores its cursors in the parent tool result's
 `details`. Its combined new usage is stored in the standard Pi tool-result
@@ -56,8 +57,10 @@ new generation.
 
 The child recomputes from persisted entries on its selected branch at session
 start, turn end, agent settlement, compaction, and session teardown. It also
-publishes when stop is noticed and after the aborted turn settles. Snapshot
-writes use a unique temporary file and atomic rename.
+publishes when stop is noticed and after the aborted turn settles. Interrupt
+delivery uses that settlement snapshot before starting the replacement prompt;
+it does not finalize the run. Snapshot writes use a unique temporary file and
+atomic rename.
 
 The aggregate includes:
 

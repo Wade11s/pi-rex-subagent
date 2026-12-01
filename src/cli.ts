@@ -7,6 +7,7 @@ import { RexError } from "./rex.ts";
 import { UsageError, asSpawnOptions, spawnRun, type SpawnOptions } from "./launch.ts";
 import { SPAWN_OPTIONS, spawnHelp, spawnParseTable } from "./spawn-spec.ts";
 import { reconcileSetup } from "./setup.ts";
+import type { Delivery } from "./inbox.ts";
 import {
 	LifecycleError,
 	describeRun,
@@ -42,7 +43,7 @@ Commands:
   list     List known runs and their state
   status   Show one run in detail
   wait     Wait for runs to finish; --any returns on the first result
-  send     Queue a message; --steer reaches the running turn
+  send     Queue a message; --steer reaches the running turn, --interrupt replaces it
   logs     Print the run transcript
   open     Show a run in a connected Rex app
   stop     Stop runs and remove their Rex windows
@@ -60,7 +61,9 @@ Other options:
   --tail <lines>      logs line limit (reads only the end of long sessions)
   --message <text>    send: message body, instead of positional text
   --steer             deliver into the running turn (default: auto)
+  --interrupt         abort the running turn, then send this as a new prompt
   --follow-up         deliver after the current turn ends
+  --queue             alias for --follow-up
   --remove            stop also deletes the run directory
   --kill-session      DANGER: stop kills the whole Rex session, taking every
                       sibling window in it down with the agent
@@ -189,13 +192,20 @@ async function commandSend(values: Record<string, unknown>, positionals: string[
 	if (!handle) throw new CliError("send needs a handle", 2);
 	const message = [...positionals.slice(1)].join(" ") || asString(values.message);
 	if (!message) throw new CliError('send needs a message: rex-subagent send <handle> "text"', 2);
-	const delivery = values.steer === true ? "steer" : values["follow-up"] === true ? "followUp" : "auto";
+	const modes = [values.steer === true, values.interrupt === true, values["follow-up"] === true, values.queue === true];
+	if (modes.filter(Boolean).length > 1) throw new CliError("send accepts only one of --steer, --interrupt, --follow-up, or --queue", 2);
+	let delivery: Delivery;
+	if (values.interrupt === true) delivery = "interrupt";
+	else if (values.steer === true) delivery = "steer";
+	else if (values["follow-up"] === true || values.queue === true) delivery = "followUp";
+	else delivery = "auto";
 	const result = await sendMessage(handle, message, { delivery });
 	if (values.json) process.stdout.write(`${JSON.stringify(result)}\n`);
-	else
+	else {
 		process.stdout.write(
-			`queued message ${result.message}${result.queuedBehindRunningTurn ? " (after the running turn)" : ""}${result.unconfirmed ? " (Rex unreachable; will deliver only if the agent is alive)" : ""}\n`,
+			`message ${result.message} queued (delivery: ${result.delivery})${result.queuedBehindRunningTurn ? " (after the running turn)" : ""}${result.unconfirmed ? " (Rex unreachable; will deliver only if the agent is alive)" : ""}\n`,
 		);
+	}
 	return 0;
 }
 
@@ -346,7 +356,9 @@ const OPTIONS: Record<string, ParseArgsOptionDescriptor> = {
 	client: { type: "string" },
 	message: { type: "string" },
 	steer: { type: "boolean" },
+	interrupt: { type: "boolean" },
 	"follow-up": { type: "boolean" },
+	queue: { type: "boolean" },
 	help: { type: "boolean" },
 	version: { type: "boolean" },
 };

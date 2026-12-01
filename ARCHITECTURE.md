@@ -181,6 +181,18 @@ Existing CLI stop remains available for that management path.
   and the result says `unconfirmed: true`: it will be delivered only if the
   child turns out to be alive. The child polls the inbox locally; delivery does
   not depend on Rex.
+- `followUp` is the queue delivery: Pi receives it immediately as a follow-up,
+  but the model sees it only after the running turn stops. The CLI `--queue`
+  and `rex_send` `delivery: "queue"` are aliases for it.
+- `interrupt` while busy keeps its inbox file in place, aborts the current turn,
+  and waits for `agent_settled`. The child publishes the aborted turn's usage,
+  then hands the message to Pi as a new user prompt without writing an
+  intermediate `idle` status. This preserves at-least-once delivery and prevents
+  `wait` from settling between the abort and the replacement prompt. Already
+  queued Pi messages are not discarded. An interrupt never stops the run or
+  changes its session branch. While the interrupt is pending, later inbox
+  entries stay queued to preserve order. If the aborted turn never settles, they
+  remain blocked until the run is stopped.
 
 ### Inbox concurrency
 

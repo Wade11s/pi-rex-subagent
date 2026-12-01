@@ -108,8 +108,12 @@ The bounded window (10 s by default, `REX_SUBAGENT_STOP_GRACE_MS`) a child has t
 _Avoid_: queue, outbox
 
 **Delivery**:
-`auto` (start a turn when idle, steer when busy), `steer` (join the running turn) or `followUp` (wait until the agent stops).
+`auto` (start a turn when idle, steer when busy), `steer` (join the running turn), `followUp` (wait until the agent stops), or `interrupt` (abort the running turn, then start a new prompt once it settles).
 _Avoid_: message type, mode
+
+**Interrupt delivery**:
+Abort the current turn without stopping the run, then deliver the message as a new user prompt after Pi settles. The inbox file remains until that prompt is handed to Pi.
+_Avoid_: cancel, replace turn
 
 **Unconfirmed**:
 A send accepted while Rex was unreachable: the file is queued, and it is delivered only if the child turns out to be alive.
