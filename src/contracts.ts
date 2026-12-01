@@ -96,13 +96,13 @@ function summaryOf(view: RunView): RunSummary {
 		name: view.name,
 		group: view.group,
 		state: view.state,
-		agentState: view.agentState,
+		...(view.agentState !== undefined ? { agentState: view.agentState } : {}),
 		processState: view.processState,
 		processExitCode: view.processExitCode,
 		turn: view.turn,
-		provider: view.provider,
-		model: view.model,
-		thinking: view.thinking,
+		...(view.provider !== undefined ? { provider: view.provider } : {}),
+		...(view.model !== undefined ? { model: view.model } : {}),
+		...(view.thinking !== undefined ? { thinking: view.thinking } : {}),
 		cwd: view.cwd,
 		sessionId: view.sessionId,
 		windowId: view.windowId,
@@ -115,7 +115,12 @@ export function runSummary(view: RunView): RunSummary {
 }
 
 export function runDetail(view: RunView): RunDetail {
-	return { ...summaryOf(view), error: view.error, stopError: view.stopError, detail: view.detail };
+	return {
+		...summaryOf(view),
+		...(view.error !== undefined ? { error: view.error } : {}),
+		...(view.stopError !== undefined ? { stopError: view.stopError } : {}),
+		...(view.detail !== undefined ? { detail: view.detail } : {}),
+	};
 }
 
 export function spawnOutcome(result: LaunchedRun): SpawnOutcome {
