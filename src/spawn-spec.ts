@@ -1,4 +1,5 @@
 import type { ParseArgsOptionDescriptor } from "node:util";
+import { Type, type TSchema } from "typebox";
 import type { SpawnOptions } from "./launch.ts";
 
 /**
@@ -262,6 +263,28 @@ export const SPAWN_OPTIONS: readonly SpawnOption[] = (Object.keys(SPAWN_SPEC) as
 /** The rows a surface exposes, in declaration order. */
 export function spawnRowsFor(surface: SpawnSurface): SpawnOption[] {
 	return SPAWN_OPTIONS.filter((row) => row.surfaces.includes(surface));
+}
+
+/**
+ * The `rex_spawn` parameters: the rows the tool surface exposes, with the
+ * required one leading, derived beside the declaration that defines them.
+ */
+export const spawnParameters = Type.Object(
+	Object.fromEntries(
+		spawnRowsFor("tool")
+			.toSorted((left, right) => Number(right.required === true) - Number(left.required === true))
+			.map((row) => {
+				const value = spawnParameterValue(row);
+				return [row.toolName ?? row.field, row.required === true ? value : Type.Optional(value)];
+			}),
+	),
+);
+
+/** The value one `rex_spawn` parameter takes: a file list, an env map, a switch or a string. */
+function spawnParameterValue(row: SpawnOption): TSchema {
+	if (row.toolValue === "string[]") return Type.Array(Type.String());
+	if (row.toolValue === "env") return Type.Record(Type.String(), Type.String());
+	return row.arg === undefined ? Type.Boolean() : Type.String();
 }
 
 /**

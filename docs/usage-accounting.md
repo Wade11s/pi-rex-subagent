@@ -41,7 +41,11 @@ accounting-aware tool.
 A successful observation stores its cursors in the parent tool result's
 `details`. Its combined new usage is stored in the standard Pi tool-result
 `usage` field. Pi persists both. Consumers charge the tool result, not the
-snapshot and not a second Rex-specific entry.
+snapshot and not a second Rex-specific entry. The canonical lifecycle fields are
+additive: `rex_spawn` publishes its `SpawnOutcome` under `details.spawn`, and
+`rex_stop` keeps the legacy `stopped` object and `removed` field while adding
+the canonical `outcome`. Inspection tools publish lifecycle only and carry no
+accounting.
 
 > Why: [ADR-0005](adr/0005-parent-owns-usage-cursors.md).
 

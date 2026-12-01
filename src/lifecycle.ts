@@ -742,10 +742,6 @@ export async function openRun(handle: string, options: { clientId?: string } = {
 	return { sessionId: record.rex.sessionId, windowId: record.rex.windowId, clientId };
 }
 
-export function readLog(handle: string, options: { tail?: number } = {}, env: NodeJS.ProcessEnv = process.env): string {
-	return readTranscript(handle, options, env).text;
-}
-
 /** The run's transcript as structured messages plus the rendered text `logs` prints. */
 export function readTranscript(
 	handle: string,

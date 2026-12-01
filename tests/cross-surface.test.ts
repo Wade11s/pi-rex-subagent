@@ -268,11 +268,21 @@ test("shared spawn options produce the same launch through the CLI and rex_spawn
 		assert.equal(fromTool.isError, undefined, fromTool.content[0]?.text);
 		const toolHandle = spawnedHandle(fromTool);
 		assert.match(fromTool.content[0]?.text ?? "", new RegExp(`Spawned Rex subagent ${toolHandle}\\.`));
+		assert.equal(fromTool.details.kind, "spawn");
+		assert.equal(fromTool.details.runs[0]?.handle, toolHandle);
 
 		const cliRun = runDir(cliOutcome.handle, fixture.env);
 		const toolRun = runDir(toolHandle, fixture.env);
 		const cliRecord = required(cliRun.record(), "the CLI run record");
 		const toolRecord = required(toolRun.record(), "the tool run record");
+
+		// The canonical spawn lifecycle is additive to the tool's accounting details.
+		assert.deepEqual(Object.keys(fromTool.details.spawn).sort(), Object.keys(cliOutcome).sort());
+		assert.equal(fromTool.details.spawn.handle, toolHandle);
+		assert.equal(fromTool.details.spawn.name, "parity");
+		assert.equal(fromTool.details.spawn.sessionId, toolRecord.rex.sessionId);
+		assert.equal(fromTool.details.spawn.windowId, toolRecord.rex.windowId);
+		assert.equal(fromTool.details.spawn.blockId, toolRecord.rex.blockId);
 
 		assert.deepEqual(childFlags(toolRecord.launchArgs), childFlags(cliRecord.launchArgs));
 		assert.deepEqual(childFlags(cliRecord.launchArgs), [
@@ -345,6 +355,15 @@ test("list, status and transcript tool details match the canonical CLI JSON for 
 		assert.deepEqual(tail.details, JSON.parse(tailCli.stdout));
 		assert.equal(tail.details.tail, 2);
 		assert.deepEqual(tail.details.messages, [{ role: "assistant", turn: 1, text: "fake answer" }]);
+
+		// The smallest window must not publish a message whose text is absent.
+		const edge = await parent.execute("rex_logs", { handle, tail: 1 });
+		assert.equal(edge.isError, undefined);
+		assert.equal(edge.details.text, "fake answer\n");
+		assert.deepEqual(edge.details.messages, [{ role: "assistant", turn: 1, text: "fake answer" }]);
+		const edgeCli = await cli(fixture.env, ["logs", handle, "--tail", "1", "--json"]);
+		assert.equal(edgeCli.code, 0, edgeCli.stderr);
+		assert.deepEqual(edge.details, JSON.parse(edgeCli.stdout));
 	} finally {
 		fixture.cleanup();
 	}
@@ -503,10 +522,11 @@ test("accounting-aware rex_stop finalizes and observes before removal, while CLI
 		const stopped = await parent.execute("rex_stop", { handle: toolHandle, remove: true });
 		assert.equal(stopped.isError, undefined, stopped.content[0]?.text);
 		const outcome = JSON.parse(stopped.content[0]?.text ?? "");
-		// The canonical stop fields match the CLI shape for the same operation.
-		assert.equal(outcome.handle, toolHandle);
-		assert.equal(outcome.stopped, true);
+		// The legacy model-facing shape is preserved: `stopped` is the lifecycle result.
+		assert.deepEqual(outcome.stopped, { handle: toolHandle, stopped: true, removed: true });
 		assert.equal(outcome.removed, true);
+		// The canonical stop outcome is exposed additively, matching the CLI shape.
+		assert.deepEqual(outcome.outcome, { handle: toolHandle, stopped: true, removed: true });
 		// Final usage was collected before the records were removed.
 		assert.equal(stopped.usage?.totalTokens, 15);
 		assert.equal(stopped.usage?.input, 10);

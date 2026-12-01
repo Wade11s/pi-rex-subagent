@@ -1,7 +1,7 @@
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type, type TSchema } from "typebox";
+import { Type } from "typebox";
 import { UsageObserver, accountingDetails, type AccountingDetails, type AccountingKind } from "./accounting.ts";
-import { stopOutcomes } from "./contracts.ts";
+import { spawnOutcome, stopOutcome, waitOutcomeEntries, type SpawnOutcome } from "./contracts.ts";
 import { FinalizeStopError, finalizeStop, terminalHandlesOf } from "./finalize-stop.ts";
 import { asSpawnOptions, spawnRun, type SpawnOptions, type SpawnResult } from "./launch.ts";
 import {
@@ -15,8 +15,9 @@ import {
 	type WaitResult,
 } from "./lifecycle.ts";
 import { removeRun, updateRecord } from "./record.ts";
-import { spawnRowsFor, type SpawnOption } from "./spawn-spec.ts";
+import { spawnParameters, spawnRowsFor } from "./spawn-spec.ts";
 import { DEFAULT_FINALIZATION_WAIT_MS } from "./stop-policy.ts";
+import { errorResult as toolErrorResult, textResult } from "./tool-result.ts";
 
 export interface AccountingToolDeps {
 	env?: NodeJS.ProcessEnv;
@@ -31,43 +32,19 @@ export interface AccountingToolDeps {
 	sleep?: (ms: number) => Promise<void>;
 }
 
-function textResult(text: string, details: AccountingDetails, usage?: import("@earendil-works/pi-ai").Usage): AgentToolResult<AccountingDetails> {
-	return {
-		content: [{ type: "text", text }],
-		details,
-		...(usage ? { usage } : {}),
-	};
+/** The spawn result's canonical lifecycle data, additive to its accounting details. */
+interface SpawnToolDetails extends AccountingDetails {
+	spawn: SpawnOutcome;
 }
 
 function errorResult(error: unknown, kind: AccountingKind, parentSessionId: string): AgentToolResult<AccountingDetails> {
-	return {
-		content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-		details: accountingDetails(kind, parentSessionId, []),
-		isError: true,
-	};
+	return toolErrorResult(error, accountingDetails(kind, parentSessionId, []));
 }
 
 /**
- * The `rex_spawn` parameters: the rows the tool surface exposes, with the
- * required one leading.
+ * The `rex_spawn` parameters come from the spawn declaration in `spawn-spec.ts`;
+ * this module only maps the tool's values onto `SpawnOptions`.
  */
-const spawnParameters = Type.Object(
-	Object.fromEntries(
-		spawnRowsFor("tool")
-			.toSorted((left, right) => Number(right.required === true) - Number(left.required === true))
-			.map((row) => {
-				const value = spawnParameterValue(row);
-				return [row.toolName ?? row.field, row.required === true ? value : Type.Optional(value)];
-			}),
-	),
-);
-
-/** The value one `rex_spawn` parameter takes: a file list, an env map, a switch or a string. */
-function spawnParameterValue(row: SpawnOption): TSchema {
-	if (row.toolValue === "string[]") return Type.Array(Type.String());
-	if (row.toolValue === "env") return Type.Record(Type.String(), Type.String());
-	return row.arg === undefined ? Type.Boolean() : Type.String();
-}
 
 /**
  * The `rex_spawn` parameters as spawn options. A `message` row always becomes a
@@ -120,7 +97,8 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 			let spawned: SpawnResult | undefined;
 			try {
 				spawned = await launch(spawnOptionsFromTool(params, ctx.cwd, parentSessionId));
-				const details = await observer.recordSpawn(parentSessionId, spawned.handle);
+				const accounting = await observer.recordSpawn(parentSessionId, spawned.handle);
+				const details: SpawnToolDetails = { ...accounting, spawn: spawnOutcome(spawned) };
 				return textResult(`Spawned Rex subagent ${spawned.handle}. Use rex_wait or rex_observe before accepting its result.`, details);
 			} catch (error) {
 				if (!spawned) return errorResult(error, "spawn", parentSessionId);
@@ -193,7 +171,7 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 				const missing = observed.details.runs.filter((run) => run.snapshot === "missing");
 				return textResult(
 					JSON.stringify({
-						outcomes,
+						outcomes: waitOutcomeEntries(outcomes),
 						...(missing.length > 0
 							? {
 									diagnostics: missing.map((run) => ({
@@ -247,12 +225,14 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 						...(deps.sleep ? { sleep: deps.sleep } : {}),
 					},
 				);
-				// The canonical stop fields are shared with CLI JSON; the accounting
-				// payload stays the tool-only extension in `details`.
-				const outcome = stopOutcomes([result.stopped])[0]!;
+				// The canonical stop outcome is shared with CLI JSON, while `stopped`
+				// and `removed` keep the legacy model-facing payload for existing agents.
+				const outcome = stopOutcome(result.stopped);
 				return textResult(
 					JSON.stringify({
-						...outcome,
+						stopped: result.stopped,
+						removed: result.removed,
+						outcome,
 						...(result.finalization ? { finalization: result.finalization } : {}),
 						...(result.snapshot
 							? {
@@ -271,7 +251,7 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 				const message = error instanceof Error ? error.message : String(error);
 				const outcome =
 					error instanceof FinalizeStopError && error.stopped
-						? `\n${JSON.stringify(stopOutcomes([error.stopped])[0]!)}`
+						? `\n${JSON.stringify({ stopped: error.stopped, outcome: stopOutcome(error.stopped) })}`
 						: "";
 				return errorResult(new Error(`${message}${outcome}`), "observation", parentSessionId);
 			}

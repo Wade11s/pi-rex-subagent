@@ -181,7 +181,8 @@ It carries no Usage delta and no accounting cursor: those stay in parent tool
 results. `logs --json` returns `{ "handle", "messages", "text" }`, where
 `messages` are the structured `role`/`turn`/`text` entries and `text` is
 exactly what plain `logs` prints; with `--tail` the object also carries `tail`
-with the applied line limit.
+with the applied line limit. The final newline is not a line, so the smallest
+tail still includes visible text, and `rex_logs` rejects a negative `tail`.
 
 `wait` and `stop` are lifecycle and management commands. They do not observe
 Usage and never advance the parent's accounting cursors — only the parent tools
@@ -284,6 +285,11 @@ canonical lifecycle fields.
 observe Usage, claim accounting ownership or mutate a run. Their details are the
 same `RunSummary`, `RunDetail` and transcript objects that `list --json`,
 `status --json` and `logs --json` print.
+
+Accounting-aware tool results keep the accounting cursors in `details` and add
+the canonical lifecycle data beside them: `rex_spawn` includes its
+`SpawnOutcome` under `details.spawn`, and `rex_stop` keeps the legacy `stopped`
+object plus `removed` field while adding the canonical `outcome`.
 
 `open`, `prune`, `doctor` and `setup` stay outside the model-callable workflow.
 `open` changes what the Rex app shows, `prune` deletes records, and
