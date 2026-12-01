@@ -16,18 +16,27 @@ Use the parent tools for delegation:
 | Tool | Purpose |
 | --- | --- |
 | `rex_spawn` | Launch a direct child and record its zero baseline |
+| `rex_list` | List this parent's runs, or every parent's; read-only |
+| `rex_status` | Read one run's lifecycle detail; read-only |
+| `rex_logs` | Read one run's transcript; read-only |
 | `rex_send` | Send with `auto`, `steer`, `queue`, or `interrupt` delivery; does not observe usage |
 | `rex_wait` | Reconcile lifecycle state, then observe every requested handle |
 | `rex_observe` | Collect newly published usage without waiting |
 | `rex_adopt` | Claim an unowned run, or establish a baseline for a same-parent CLI-created run |
 | `rex_stop` | Stop, collect final usage, and optionally remove the run records |
 
-The CLI remains useful for logs, messages, inspection, and explicit management.
-A CLI-created run has no parent-branch baseline: call `rex_adopt` before observing
-it. Do not use a CLI removal path and then expect parent-side attribution;
-deletion can strand an unobserved snapshot. CLI JSON reports lifecycle only: it
-never carries a Usage delta or an accounting cursor, and `logs --json` is a
-transcript read, not an observation.
+`rex_list`, `rex_status` and `rex_logs` are read-only inspection: they never
+observe Usage, claim ownership or mutate a run. The CLI remains the scripting
+and management surface: it accepts the same messages and shared spawn
+controls, and reports the same lifecycle fields. A CLI-created run has no
+parent-branch baseline: call `rex_adopt` before observing it. CLI `wait` and
+`stop` are lifecycle operations: they do not observe Usage and never advance a
+parent cursor. Do not use CLI `stop --remove` or `prune` and then expect parent-side
+attribution; deletion can strand an unobserved snapshot. CLI JSON reports
+lifecycle only: it never carries a Usage delta or an accounting cursor, and
+`logs --json` is a transcript read, not an observation. `open`, `prune`,
+`doctor` and `setup` remain explicit user or administrative actions with no
+accounting-aware tool.
 
 A successful observation stores its cursors in the parent tool result's
 `details`. Its combined new usage is stored in the standard Pi tool-result
