@@ -48,12 +48,12 @@ function errorResult(error: unknown, kind: AccountingKind, parentSessionId: stri
  */
 
 /**
- * The `rex_spawn` parameters as spawn options. A `message` row always becomes a
- * list — the tool's one primary prompt arrives as a string, its file list as a
- * list — an `env` row arrives as one object of pairs, and the working directory
- * falls back to the caller's. Relative files resolve against the parent's cwd,
- * not the process cwd, because Pi never changes the process directory when a
- * session is resumed elsewhere.
+ * The `rex_spawn` parameters as spawn options. The primary `prompt` must be one
+ * string, `files` is a list resolved against the parent's cwd, an `env` row
+ * arrives as one object of pairs, and the working directory falls back to the
+ * caller's. Relative files resolve against the parent session's cwd, not the
+ * process cwd, because Pi never changes the process directory when a session is
+ * resumed elsewhere.
  */
 function spawnOptionsFromTool(params: Record<string, unknown>, cwd: string, parentSessionId: string): SpawnOptions {
 	const options: Record<string, unknown> = { parentSessionId };
@@ -62,7 +62,7 @@ function spawnOptionsFromTool(params: Record<string, unknown>, cwd: string, pare
 		if (value === undefined) continue;
 		if (row.field === "files") options.files = promptFiles(value, cwd);
 		else if (row.field === "prompts") options.prompts = primaryPrompt(value);
-		else options[row.field] = row.kind === "message" ? messageParts(value) : value;
+		else options[row.field] = value;
 	}
 	options.files ??= [];
 	options.cwd ??= cwd;
@@ -79,12 +79,6 @@ function primaryPrompt(value: unknown): string[] {
 function promptFiles(value: unknown, cwd: string): string[] {
 	const entries = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
 	return entries.filter((entry): entry is string => typeof entry === "string").map((file) => resolve(cwd, file));
-}
-
-/** One `message` row as the list the spawn path expects. */
-function messageParts(value: unknown): string[] {
-	if (typeof value === "string") return [value];
-	return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
 export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDeps = {}): void {

@@ -8,7 +8,11 @@ export interface LogMessage {
 
 /** One message with the prompt number the rendered transcript prints for it. */
 export interface TranscriptMessage extends LogMessage {
-	/** 1-based prompt this message belongs to; 0 before the first prompt. */
+	/**
+	 * Prompt number within the messages read for this transcript; 0 before the
+	 * first user message in the read chunk. When a tail read drops earlier bytes,
+	 * numbering restarts at that chunk rather than the full session.
+	 */
 	turn: number;
 }
 

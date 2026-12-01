@@ -281,7 +281,7 @@ canonical lifecycle fields.
 | `rex_spawn` | Launch a direct child and record its zero usage baseline |
 | `rex_list` | List this parent session's runs, or every parent's with `all: true` |
 | `rex_status` | Read one run's display state, turn state, process state, exit code and errors |
-| `rex_logs` | Read one run's transcript; `tail` keeps the last N rendered lines |
+| `rex_logs` | Read one run's transcript; `tail` keeps the last N newline segments (N−1 visible lines) |
 | `rex_send` | Send with `auto`, `steer`, `queue` or `interrupt` delivery; does not observe usage |
 | `rex_wait` | Reconcile lifecycle state, then observe every requested handle |
 | `rex_observe` | Collect newly published usage without waiting |

@@ -307,9 +307,11 @@ tool-only extensions: `src/contracts.ts` deliberately has no accounting shape.
 keeps the final N newline-separated segments of the rendered transcript — long
 sessions must not make the CLI slow or heavy. The rendered text ends with a
 newline, so the legacy window is N−1 visible lines: `--tail 1` keeps nothing
-and `--tail 2` keeps the last visible line. The transcript numbering
-(`=== prompt k ===`) is relative to the messages that were actually read; with a
-truncated tail, `k` starts at the first complete message in the window.
+and `--tail 2` keeps the last visible line. A full read numbers prompts across the
+whole session. A tail read first limits bytes from the end of the session; when
+that drops earlier messages, `k` is relative to the retained byte chunk and starts
+at the first user message in that chunk (`0` before it), not at the selected line
+window.
 
 `logs` and `rex_logs` render the same transcript, and the same legacy tail
 window selects both the rendered `text` and the structured `messages`. A

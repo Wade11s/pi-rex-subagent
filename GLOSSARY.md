@@ -170,7 +170,7 @@ The structured child session: `messages` plus the rendered `text` that `logs` an
 _Avoid_: log text
 
 **Transcript message** (`TranscriptMessage`):
-One user or assistant message in a transcript: `role`, `text`, and the 1-based prompt number `turn`.
+One user or assistant message in a transcript: `role`, `text`, and the prompt number `turn` within the messages read for that transcript. It is `0` before the first user message in the read chunk. When a tail read drops earlier bytes because the session exceeds the tail byte budget, numbering restarts at that chunk rather than the full session.
 _Avoid_: log line, chat entry
 
 ### Accounting
