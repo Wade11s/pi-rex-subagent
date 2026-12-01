@@ -25,7 +25,9 @@ Use the parent tools for delegation:
 The CLI remains useful for logs, messages, inspection, and explicit management.
 A CLI-created run has no parent-branch baseline: call `rex_adopt` before observing
 it. Do not use a CLI removal path and then expect parent-side attribution;
-deletion can strand an unobserved snapshot.
+deletion can strand an unobserved snapshot. CLI JSON reports lifecycle only: it
+never carries a Usage delta or an accounting cursor, and `logs --json` is a
+transcript read, not an observation.
 
 A successful observation stores its cursors in the parent tool result's
 `details`. Its combined new usage is stored in the standard Pi tool-result
