@@ -178,13 +178,15 @@ function withRunDir<T>(
 	});
 }
 
-test("planDelivery starts a turn when idle and steers when busy", () => {
+test("planDelivery starts a turn when idle, steers or interrupts when busy, and queues follow-ups", () => {
 	assert.equal(planDelivery(true, "auto"), "prompt");
 	assert.equal(planDelivery(true, "steer"), "prompt");
 	assert.equal(planDelivery(true, "followUp"), "prompt");
+	assert.equal(planDelivery(true, "interrupt"), "prompt");
 	assert.equal(planDelivery(false, "auto"), "steer");
 	assert.equal(planDelivery(false, "steer"), "steer");
 	assert.equal(planDelivery(false, "followUp"), "followUp");
+	assert.equal(planDelivery(false, "interrupt"), "interrupt");
 });
 
 test("the child extension is inert without a run directory", () => {
@@ -358,6 +360,37 @@ test("the child extension steers into a busy turn and follows up after it", asyn
 		// A settled turn must not claim a process exit code; only the Rex probe knows one.
 		assert.equal(required(run.status(), "status").lastExit, undefined);
 		await handlers.get("session_shutdown")?.({}, fakeContext(true));
+	});
+});
+
+test("the child extension interrupts a busy turn before sending the replacement prompt", async () => {
+	await withRunDir(async ({ run }) => {
+		const { pi, handlers, sent } = fakePi();
+		install(pi);
+		const busy = fakeContext(false);
+		await handlers.get("session_start")?.({}, busy);
+		const initialSequence = required(run.snapshot(), "usage snapshot").sequence;
+		await queueMessage(run.dir, "replace the current task", "interrupt");
+		await queueMessage(run.dir, "then summarise", "followUp");
+		await handlers.get("agent_start")?.({}, busy);
+		await sleep(320);
+
+		assert.equal(busy.aborted, true);
+		assert.deepEqual(sent, [], "the replacement waits for the aborted run to settle");
+		assert.equal(existsSync(inboxPath(run.dir, 1)), true, "the interrupt remains at-least-once while pending");
+		assert.equal(existsSync(inboxPath(run.dir, 2)), true, "later messages keep their inbox order");
+		assert.equal(required(run.status(), "status").state, "busy");
+		assert.equal(required(run.status(), "status").turn, 0);
+
+		const settled = fakeContext(true);
+		await handlers.get("agent_settled")?.({ aborted: true }, settled);
+		assert.deepEqual(sent, [{ message: "replace the current task", deliverAs: undefined }]);
+		assert.equal(existsSync(inboxPath(run.dir, 1)), false);
+		assert.equal(existsSync(inboxPath(run.dir, 2)), true);
+		assert.equal(required(run.status(), "status").state, "busy", "interrupt delivery must not expose a transient idle state");
+		assert.equal(required(run.status(), "status").turn, 1);
+		assert.ok(required(run.snapshot(), "usage snapshot").sequence > initialSequence, "the aborted turn is observed before replacement");
+		await handlers.get("session_shutdown")?.({ reason: "quit" }, settled);
 	});
 });
 

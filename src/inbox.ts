@@ -26,7 +26,7 @@ import { join } from "node:path";
  * See ARCHITECTURE.md ("Message delivery semantics") and ADR-0009.
  */
 
-export type Delivery = "auto" | "steer" | "followUp";
+export type Delivery = "auto" | "steer" | "followUp" | "interrupt";
 
 export interface InboxPayload {
 	message: string;
@@ -132,7 +132,7 @@ export function parseInboxPayload(value: unknown): InboxPayload | undefined {
 	const delivery = text(raw?.delivery);
 	return {
 		message,
-		delivery: delivery === "steer" || delivery === "followUp" ? delivery : "auto",
+		delivery: delivery === "steer" || delivery === "followUp" || delivery === "interrupt" ? delivery : "auto",
 	};
 }
 

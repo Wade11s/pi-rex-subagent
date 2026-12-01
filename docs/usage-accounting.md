@@ -56,8 +56,10 @@ new generation.
 
 The child recomputes from persisted entries on its selected branch at session
 start, turn end, agent settlement, compaction, and session teardown. It also
-publishes when stop is noticed and after the aborted turn settles. Snapshot
-writes use a unique temporary file and atomic rename.
+publishes when stop is noticed and after the aborted turn settles. Interrupt
+delivery uses that settlement snapshot before starting the replacement prompt;
+it does not finalize the run. Snapshot writes use a unique temporary file and
+atomic rename.
 
 The aggregate includes:
 

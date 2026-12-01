@@ -3,6 +3,7 @@ import { registerAccountingTools } from "./accounting-tools.ts";
 import { describeRun, listRuns, openRun } from "./lifecycle.ts";
 import type { RunView } from "./lifecycle.ts";
 import { reconcileSetup } from "./setup.ts";
+import { registerSendTool } from "./send-tool.ts";
 
 const WIDGET_KEY = "rex-subagents";
 const REFRESH_MS = 2000;
@@ -29,6 +30,7 @@ function shortState(run: RunView): string {
 
 export default function rexSubagent(pi: ExtensionAPI): void {
 	registerAccountingTools(pi);
+	registerSendTool(pi);
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let widgetContext: ExtensionContext | undefined;
 	let refreshing = false;

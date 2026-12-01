@@ -595,9 +595,10 @@ export interface SendResult {
 }
 
 /**
- * Queue one message for the supervisor. A busy run picks it up after the
- * current turn; an idle run starts a new turn immediately. Runs whose process
- * is provably dead are rejected: nothing would ever consume the message.
+ * Queue one message for the supervisor. Delivery controls whether an idle run
+ * starts a turn, a busy run is steered or interrupted, or the message waits as
+ * a follow-up. Runs whose process is provably dead are rejected: nothing would
+ * ever consume the message.
  */
 export async function sendMessage(
 	handle: string,
@@ -625,7 +626,7 @@ export async function sendMessage(
 	return {
 		message: queued,
 		delivery,
-		queuedBehindRunningTurn: busy && delivery !== "steer",
+		queuedBehindRunningTurn: busy && delivery !== "steer" && delivery !== "interrupt",
 		unconfirmed: current?.processState !== "running",
 	};
 }

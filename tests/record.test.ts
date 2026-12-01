@@ -206,6 +206,8 @@ test("queueMessage numbers messages without clobbering", async () => {
 		assert.equal(await queueMessage(dir, "third", "steer"), 3);
 		assert.deepEqual(inboxIndexes(dir), [1, 2, 3]);
 		assert.deepEqual(readInboxMessage(dir, 3), { message: "third", delivery: "steer" });
+		assert.equal(await queueMessage(dir, "fourth", "interrupt"), 4);
+		assert.deepEqual(readInboxMessage(dir, 4), { message: "fourth", delivery: "interrupt" });
 		assert.equal(readInboxMessage(dir, 99), undefined);
 	} finally {
 		temp.cleanup();

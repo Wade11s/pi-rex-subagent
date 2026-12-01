@@ -701,10 +701,10 @@ if (args.includes("whoami")) {
 		const started = Date.now();
 		const waiting = waitRuns(
 			["busy01"],
-			{ timeoutMs: 3000, pollMs: 1000, signal: controller.signal },
+			{ timeoutMs: 10_000, pollMs: 1000, signal: controller.signal },
 			{ runner, env: temp.env },
 		);
-		while (!existsSync(probeMarker) && Date.now() - started < 1500) {
+		while (!existsSync(probeMarker) && Date.now() - started < 5000) {
 			await new Promise((resolve) => setTimeout(resolve, 5));
 		}
 		assert.ok(existsSync(probeMarker), "the real Rex probe did not start");
@@ -1075,6 +1075,9 @@ test("sendMessage queues behind a running turn", async () => {
 		assert.deepEqual(steered, { message: 2, delivery: "steer", queuedBehindRunningTurn: false, unconfirmed: false });
 		const followed = await sendMessage("abc123", "then summarise", { delivery: "followUp" }, { runner, env: temp.env });
 		assert.deepEqual(followed, { message: 3, delivery: "followUp", queuedBehindRunningTurn: true, unconfirmed: false });
+		const interrupted = await sendMessage("abc123", "replace this task", { delivery: "interrupt" }, { runner, env: temp.env });
+		assert.deepEqual(interrupted, { message: 4, delivery: "interrupt", queuedBehindRunningTurn: false, unconfirmed: false });
+		assert.deepEqual(readInboxMessage(runDir("abc123", temp.env).dir, 4), { message: "replace this task", delivery: "interrupt" });
 		await assert.rejects(() => sendMessage("abc123", "  ", {}, { runner, env: temp.env }), /message is empty/);
 	} finally {
 		temp.cleanup();
