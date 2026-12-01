@@ -140,6 +140,22 @@ Use `status` and the `rex_wait` outcome for lifecycle state.
 
 ## Follow up, queue, steer, and interrupt
 
+Choose the delivery explicitly when the child is busy; the default is `auto`,
+which steers. The flags are mutually exclusive.
+
+| CLI flag | `rex_send` delivery | Child idle | Child busy |
+| --- | --- | --- | --- |
+| none | `auto` | starts a new turn | steers the running turn |
+| `--steer` | `steer` | starts a new turn | joins the running turn after its current tool calls |
+| `--follow-up` / `--queue` | `queue` | starts a new turn | waits until the running turn stops |
+| `--interrupt` | `interrupt` | starts a new turn | aborts the running turn, then starts a new prompt after Pi settles |
+
+Choose by intent:
+
+- `--steer`: adjust the current approach without discarding the running turn. The child finishes its current tool calls before reading the message.
+- `--queue`: add a dependent next step that must wait until the current work stops. It does not change the running turn.
+- `--interrupt`: abandon the current approach after reviewing the child's transcript. Use it when the work is stuck or off-track, or when the user asked for course correction.
+
 Use the parent tool when acting as the parent agent:
 
 ```json
