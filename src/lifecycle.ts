@@ -18,7 +18,7 @@ import {
 } from "./rex.ts";
 import { watchRexEvents, type RexBlockEvent, type RexEventSubscription, type WatchRexEvents } from "./rex-events.ts";
 import { runDir as runDirectory } from "./run-dir.ts";
-import { transcriptFromSession } from "./session-log.ts";
+import { readTranscriptFromSession, type Transcript } from "./session-log.ts";
 import { reconcileSetup, type SetupReport } from "./setup.ts";
 import {
 	listRecords,
@@ -743,7 +743,16 @@ export async function openRun(handle: string, options: { clientId?: string } = {
 }
 
 export function readLog(handle: string, options: { tail?: number } = {}, env: NodeJS.ProcessEnv = process.env): string {
-	return transcriptFromSession(runDirectory(handle, env).sessionsDir(), { tailLines: options.tail });
+	return readTranscript(handle, options, env).text;
+}
+
+/** The run's transcript as structured messages plus the rendered text `logs` prints. */
+export function readTranscript(
+	handle: string,
+	options: { tail?: number } = {},
+	env: NodeJS.ProcessEnv = process.env,
+): Transcript {
+	return readTranscriptFromSession(runDirectory(handle, env).sessionsDir(), { tailLines: options.tail });
 }
 
 export interface PruneResult {
