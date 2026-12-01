@@ -174,27 +174,34 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 		}
 	};
 
-	const deliverPendingInterrupt = (ctx: ExtensionContext): boolean => {
+	const deliverPendingInterrupt = (ctx: ExtensionContext): "delivered" | "missing" | "failed" => {
 		const pending = pendingInterrupt;
-		if (!pending) return false;
+		if (!pending) return "missing";
 		const entry = readQueuedMessage(runDir, pending.name);
 		if (!entry) {
 			pendingInterrupt = undefined;
-			return false;
+			return "missing";
 		}
 		if (!deliver(ctx, entry)) {
-			// Leave the file for the next idle drain instead of pinning a failed
-			// delivery behind an interrupt that will never settle again.
-			pendingInterrupt = undefined;
-			return false;
+			// Keep the pending marker so the timer can retry from idle without
+			// publishing a transient idle status between attempts.
+			return "failed";
 		}
 		consumeInboxMessage(runDir, pending.name);
 		pendingInterrupt = undefined;
-		return true;
+		return "delivered";
 	};
 
 	const drain = (ctx: ExtensionContext): void => {
-		if (delivering || pendingInterrupt) return;
+		if (delivering) return;
+		if (pendingInterrupt) {
+			if (!ctx.isIdle()) return;
+			const result = deliverPendingInterrupt(ctx);
+			if (result === "delivered" || result === "failed") return;
+			// The file vanished externally. The run is genuinely idle, so publish
+			// before exposing that state, then continue with any later entries.
+			if (publishUsage(ctx)) writeStatus("idle");
+		}
 		delivering = true;
 		try {
 			// Ordering, parsing and the quarantine target are the inbox module's
@@ -354,8 +361,13 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 		const published = publishUsage(ctx);
 		// An interrupt is one continuous busy span from the parent's point of
 		// view: aborted turn -> replacement prompt. Do not publish a transient
-		// idle status that could let rex_wait settle in between.
-		if (pendingInterrupt && deliverPendingInterrupt(ctx)) return;
+		// idle status that could let rex_wait settle in between. Delivery is not
+		// gated on snapshot publication: snapshots are cumulative, and a later
+		// turn can publish the same delta.
+		if (pendingInterrupt) {
+			const result = deliverPendingInterrupt(ctx);
+			if (result === "delivered" || result === "failed") return;
+		}
 		if (published) {
 			writeStatus("idle");
 			drain(ctx);

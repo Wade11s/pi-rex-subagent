@@ -73,6 +73,18 @@ test("rex_send exposes interrupt and queue delivery and maps queue to followUp",
 	]);
 });
 
+test("rex_send points an unowned CLI run at rex_adopt", async () => {
+	let called = false;
+	const { tool, ctx } = harness(async () => {
+		called = true;
+		return { message: 1, delivery: "auto", queuedBehindRunningTurn: false, unconfirmed: false };
+	}, { ...record(), parentSessionId: undefined });
+	const result = await tool.execute("1", { handle: "abc123", message: "hello" }, undefined, undefined, ctx);
+	assert.equal(result.isError, true);
+	assert.match(result.content[0].text, /rex_adopt/);
+	assert.equal(called, false);
+});
+
 test("rex_send refuses a run owned by another parent", async () => {
 	let called = false;
 	const { tool, ctx } = harness(async () => {

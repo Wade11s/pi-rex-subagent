@@ -132,6 +132,9 @@ test("cli end to end: spawn, wait, logs, send, stop over a fake Rex server", asy
 			message: "replace this task",
 			delivery: "interrupt",
 		});
+		const textSent = await cli(fixture.env, ["send", spawned.handle, "--interrupt", "replace again"]);
+		assert.equal(textSent.code, 0, textSent.stderr);
+		assert.match(textSent.stdout, /message 6 queued \(delivery: interrupt\)/);
 
 		const listed = await cli(fixture.env, ["list", "--all", "--json"]);
 		assert.equal(JSON.parse(listed.stdout).length, 1);

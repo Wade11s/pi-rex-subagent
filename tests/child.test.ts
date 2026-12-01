@@ -17,7 +17,7 @@ interface FakePi {
 	sendUserMessage: (message: string, options?: { deliverAs?: string }) => void;
 }
 
-function fakePi(): {
+function fakePi(fakeOptions: { failFirstSend?: boolean } = {}): {
 	pi: FakePi;
 	handlers: Map<string, Handler>;
 	commands: Map<string, CommandHandler>;
@@ -26,6 +26,7 @@ function fakePi(): {
 	const handlers = new Map<string, Handler>();
 	const commands = new Map<string, CommandHandler>();
 	const sent: { message: string; deliverAs?: string }[] = [];
+	let sendAttempts = 0;
 	return {
 		handlers,
 		commands,
@@ -33,7 +34,11 @@ function fakePi(): {
 		pi: {
 			on: (name, handler) => handlers.set(name, handler),
 			registerCommand: (name, options) => commands.set(name, options.handler),
-			sendUserMessage: (message, options) => sent.push({ message, deliverAs: options?.deliverAs }),
+			sendUserMessage: (message, options) => {
+				sendAttempts += 1;
+				if (fakeOptions.failFirstSend && sendAttempts === 1) throw new Error("simulated send failure");
+				sent.push({ message, deliverAs: options?.deliverAs });
+			},
 		},
 	};
 }
@@ -390,6 +395,32 @@ test("the child extension interrupts a busy turn before sending the replacement 
 		assert.equal(required(run.status(), "status").state, "busy", "interrupt delivery must not expose a transient idle state");
 		assert.equal(required(run.status(), "status").turn, 1);
 		assert.ok(required(run.snapshot(), "usage snapshot").sequence > initialSequence, "the aborted turn is observed before replacement");
+		await handlers.get("session_shutdown")?.({ reason: "quit" }, settled);
+	});
+});
+
+test("a failed interrupt delivery stays busy and retries without an intermediate idle", async () => {
+	await withRunDir(async ({ run }) => {
+		const { pi, handlers, sent } = fakePi({ failFirstSend: true });
+		install(pi);
+		const busy = fakeContext(false);
+		await handlers.get("session_start")?.({}, busy);
+		await queueMessage(run.dir, "replace the current task", "interrupt");
+		await handlers.get("agent_start")?.({}, busy);
+		await sleep(320);
+		assert.equal(busy.aborted, true);
+
+		const settled = fakeContext(true);
+		await handlers.get("agent_settled")?.({ aborted: true }, settled);
+		assert.deepEqual(sent, [], "the first replacement delivery fails");
+		assert.equal(existsSync(inboxPath(run.dir, 1)), true);
+		assert.equal(required(run.status(), "status").state, "busy", "a failed replacement must not expose idle");
+
+		await waitFor(() => sent.length === 1);
+		assert.deepEqual(sent, [{ message: "replace the current task", deliverAs: undefined }]);
+		assert.equal(existsSync(inboxPath(run.dir, 1)), false);
+		assert.equal(required(run.status(), "status").state, "busy");
+		assert.equal(required(run.status(), "status").turn, 1);
 		await handlers.get("session_shutdown")?.({ reason: "quit" }, settled);
 	});
 });

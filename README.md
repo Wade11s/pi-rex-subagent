@@ -237,12 +237,13 @@ once the process really ended or Rex confirmed the close.
 
 ## Usage accounting
 
-Use `rex_spawn`, `rex_send`, `rex_wait`/`rex_observe`, and `rex_stop` for the normal parent
-delegation flow. These tools bridge the child's independent Pi session into the
-parent's standard tool-result `usage` and `details`: only the newly observed
-Usage delta is returned, while durable per-run cursors survive parent restart
-and selected-branch replay. Use `rex_adopt` before observing a pre-existing
-CLI-created run.
+Use `rex_spawn`, `rex_send`, `rex_wait`/`rex_observe`, and `rex_stop` for the
+normal parent delegation flow. `rex_send` controls message delivery and does not
+itself observe usage. The accounting tools bridge the child's independent Pi
+session into the parent's standard tool-result `usage` and `details`: only the
+newly observed Usage delta is returned, while durable per-run cursors survive
+parent restart and selected-branch replay. Use `rex_adopt` before observing a
+pre-existing CLI-created run.
 
 The parent extension injects the cleanup policy before each agent run and
 audits its own idle children at `agent_before_settle`. If completed Tabs remain,
@@ -276,7 +277,7 @@ and the observation-time V1 limitation for Goal consumers.
   .accounting-owner.json
                     atomic durable adoption owner claim; created at most once
   child.sh          exports the run env, then execs the Pi TUI
-  inbox/NNNN.json   {"message":"...","delivery":"auto|steer|followUp"}
+  inbox/NNNN.json   {"message":"...","delivery":"auto|steer|followUp|interrupt"}
   inbox/.seq        monotonic message counter
   inbox/.lock       held while a sender allocates the next index
   status.json       {"state":"starting|busy|idle|stopped","turn":N,"transport":"tui"}

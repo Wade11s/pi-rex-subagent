@@ -190,7 +190,9 @@ Existing CLI stop remains available for that management path.
   intermediate `idle` status. This preserves at-least-once delivery and prevents
   `wait` from settling between the abort and the replacement prompt. Already
   queued Pi messages are not discarded. An interrupt never stops the run or
-  changes its session branch.
+  changes its session branch. While the interrupt is pending, later inbox
+  entries stay queued to preserve order. If the aborted turn never settles, they
+  remain blocked until the run is stopped.
 
 ### Inbox concurrency
 

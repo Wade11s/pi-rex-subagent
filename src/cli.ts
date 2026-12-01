@@ -7,6 +7,7 @@ import { RexError } from "./rex.ts";
 import { UsageError, asSpawnOptions, spawnRun, type SpawnOptions } from "./launch.ts";
 import { SPAWN_OPTIONS, spawnHelp, spawnParseTable } from "./spawn-spec.ts";
 import { reconcileSetup } from "./setup.ts";
+import type { Delivery } from "./inbox.ts";
 import {
 	LifecycleError,
 	describeRun,
@@ -193,13 +194,16 @@ async function commandSend(values: Record<string, unknown>, positionals: string[
 	if (!message) throw new CliError('send needs a message: rex-subagent send <handle> "text"', 2);
 	const modes = [values.steer === true, values.interrupt === true, values["follow-up"] === true, values.queue === true];
 	if (modes.filter(Boolean).length > 1) throw new CliError("send accepts only one of --steer, --interrupt, --follow-up, or --queue", 2);
-	const delivery = values.interrupt === true ? "interrupt" : values.steer === true ? "steer" : values["follow-up"] === true || values.queue === true ? "followUp" : "auto";
+	let delivery: Delivery;
+	if (values.interrupt === true) delivery = "interrupt";
+	else if (values.steer === true) delivery = "steer";
+	else if (values["follow-up"] === true || values.queue === true) delivery = "followUp";
+	else delivery = "auto";
 	const result = await sendMessage(handle, message, { delivery });
 	if (values.json) process.stdout.write(`${JSON.stringify(result)}\n`);
 	else {
-		const action = result.delivery === "interrupt" ? "interrupt requested" : "queued message";
 		process.stdout.write(
-			`${action} ${result.message}${result.queuedBehindRunningTurn ? " (after the running turn)" : ""}${result.unconfirmed ? " (Rex unreachable; will deliver only if the agent is alive)" : ""}\n`,
+			`message ${result.message} queued (delivery: ${result.delivery})${result.queuedBehindRunningTurn ? " (after the running turn)" : ""}${result.unconfirmed ? " (Rex unreachable; will deliver only if the agent is alive)" : ""}\n`,
 		);
 	}
 	return 0;
