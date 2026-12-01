@@ -1,5 +1,5 @@
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import { UsageObserver, accountingDetails, type AccountingDetails, type AccountingKind } from "./accounting.ts";
 import { FinalizeStopError, finalizeStop, terminalHandlesOf } from "./finalize-stop.ts";
 import { asSpawnOptions, spawnRun, type SpawnOptions, type SpawnResult } from "./launch.ts";
@@ -14,7 +14,7 @@ import {
 	type WaitResult,
 } from "./lifecycle.ts";
 import { removeRun, updateRecord } from "./record.ts";
-import { spawnRowsFor } from "./spawn-spec.ts";
+import { spawnRowsFor, type SpawnOption } from "./spawn-spec.ts";
 import { DEFAULT_FINALIZATION_WAIT_MS } from "./stop-policy.ts";
 
 export interface AccountingToolDeps {
@@ -54,27 +54,42 @@ const spawnParameters = Type.Object(
 	Object.fromEntries(
 		spawnRowsFor("tool")
 			.toSorted((left, right) => Number(right.required === true) - Number(left.required === true))
-			.map((row) => [
-				row.toolName ?? row.field,
-				row.arg === undefined ? Type.Optional(Type.Boolean()) : row.required === true ? Type.String() : Type.Optional(Type.String()),
-			]),
+			.map((row) => {
+				const value = spawnParameterValue(row);
+				return [row.toolName ?? row.field, row.required === true ? value : Type.Optional(value)];
+			}),
 	),
 );
 
+/** The value one `rex_spawn` parameter takes: a file list, an env map, a switch or a string. */
+function spawnParameterValue(row: SpawnOption): TSchema {
+	if (row.toolValue === "string[]") return Type.Array(Type.String());
+	if (row.toolValue === "env") return Type.Record(Type.String(), Type.String());
+	return row.arg === undefined ? Type.Boolean() : Type.String();
+}
+
 /**
- * The `rex_spawn` parameters as spawn options. A `message` row carries the one
- * prompt a call takes; `files` stays empty because the tool takes no files, and
- * the working directory falls back to the caller's.
+ * The `rex_spawn` parameters as spawn options. A `message` row always becomes a
+ * list — the tool's one primary prompt arrives as a string, its file list as a
+ * list — an `env` row arrives as one object of pairs, and the working directory
+ * falls back to the caller's.
  */
 function spawnOptionsFromTool(params: Record<string, unknown>, cwd: string, parentSessionId: string): SpawnOptions {
-	const options: Record<string, unknown> = { files: [], parentSessionId };
+	const options: Record<string, unknown> = { parentSessionId };
 	for (const row of spawnRowsFor("tool")) {
 		const value = params[row.toolName ?? row.field];
 		if (value === undefined) continue;
-		options[row.field] = row.kind === "message" ? [value] : value;
+		options[row.field] = row.kind === "message" ? messageParts(value) : value;
 	}
+	options.files ??= [];
 	options.cwd ??= cwd;
 	return asSpawnOptions(options);
+}
+
+/** One `message` row as the list the spawn path expects. */
+function messageParts(value: unknown): string[] {
+	if (typeof value === "string") return [value];
+	return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
 export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDeps = {}): void {
