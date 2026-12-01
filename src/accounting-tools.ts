@@ -1,6 +1,7 @@
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import { UsageObserver, accountingDetails, type AccountingDetails, type AccountingKind } from "./accounting.ts";
+import { stopOutcomes } from "./contracts.ts";
 import { FinalizeStopError, finalizeStop, terminalHandlesOf } from "./finalize-stop.ts";
 import { asSpawnOptions, spawnRun, type SpawnOptions, type SpawnResult } from "./launch.ts";
 import {
@@ -246,10 +247,12 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 						...(deps.sleep ? { sleep: deps.sleep } : {}),
 					},
 				);
+				// The canonical stop fields are shared with CLI JSON; the accounting
+				// payload stays the tool-only extension in `details`.
+				const outcome = stopOutcomes([result.stopped])[0]!;
 				return textResult(
 					JSON.stringify({
-						stopped: result.stopped,
-						removed: result.removed,
+						...outcome,
 						...(result.finalization ? { finalization: result.finalization } : {}),
 						...(result.snapshot
 							? {
@@ -266,9 +269,10 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 				);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				const outcome = error instanceof FinalizeStopError && error.stopped
-					? `\n${JSON.stringify({ stopped: error.stopped })}`
-					: "";
+				const outcome =
+					error instanceof FinalizeStopError && error.stopped
+						? `\n${JSON.stringify(stopOutcomes([error.stopped])[0]!)}`
+						: "";
 				return errorResult(new Error(`${message}${outcome}`), "observation", parentSessionId);
 			}
 		},

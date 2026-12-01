@@ -2014,7 +2014,8 @@ test("rex_stop reports one consistent removed state to the model", async () => {
 		const removed = await removedParent.execute("rex_stop", { handle: "stop-a", remove: true });
 		assert.equal(removed.isError, undefined, removed.content[0]?.text);
 		assert.deepEqual(JSON.parse(removed.content[0].text), {
-			stopped: { handle: "stop-a", stopped: true, removed: true },
+			handle: "stop-a",
+			stopped: true,
 			removed: true,
 		});
 		assert.equal(existsSync(runDirFor("stop-a", fixture.env)), false);
@@ -2026,7 +2027,8 @@ test("rex_stop reports one consistent removed state to the model", async () => {
 		const kept = await keptParent.execute("rex_stop", { handle: "stop-b" });
 		assert.equal(kept.isError, undefined, kept.content[0]?.text);
 		assert.deepEqual(JSON.parse(kept.content[0].text), {
-			stopped: { handle: "stop-b", stopped: true, removed: false },
+			handle: "stop-b",
+			stopped: true,
 			removed: false,
 		});
 		assert.equal(existsSync(runDirFor("stop-b", fixture.env)), true);
@@ -2047,7 +2049,8 @@ test("rex_stop reports one consistent removed state to the model", async () => {
 		assert.equal(failed.isError, undefined, failed.content[0]?.text);
 		assert.deepEqual(failed.usage, firstUsage, "a removal error must not hide the final accounting result");
 		assert.deepEqual(JSON.parse(failed.content[0].text), {
-			stopped: { handle: "stop-c", stopped: true, removed: false },
+			handle: "stop-c",
+			stopped: true,
 			removed: false,
 			removalError: "permission denied",
 		});

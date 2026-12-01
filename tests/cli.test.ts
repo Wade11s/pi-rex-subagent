@@ -451,7 +451,7 @@ test("cli setup reports a missing PATH entry after creating the link", async () 
 test("cli stop leaves an unconfirmed stop visible and retryable", async () => {
 	const fixture = setup();
 	try {
-		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "x"))).stdout);
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "x", ["--env", "FAKE_PI_STOP=ignore"]))).stdout);
 		// Reachable server, but every management command fails.
 		const failing = { ...fixture.env, FAKE_REX_FAIL: "1" };
 		const stopped = await cli(failing, ["stop", spawned.handle, "--remove", "--json"]);
