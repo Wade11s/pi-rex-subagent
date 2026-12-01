@@ -129,9 +129,8 @@ believe it over any older output. A
 timeout is not proof that the agent failed: check `status` and `logs` before
 deciding.
 
-Do not interrupt merely because a child is busy. Use `interrupt` when the user
-asked for course correction or after reading the child's transcript shows it
-is stuck or off-track; otherwise keep waiting or use `queue`.
+A busy child is not itself a reason to interrupt; choose the delivery by
+intent below.
 
 The agent is a normal TUI. If it asks a question in assistant text, `logs` may
 show the question. Permission and authentication dialog details appear in the
@@ -139,6 +138,25 @@ TUI, not in `logs`: ask the user to resolve those in the tab, then wait again.
 Use `status` and the `rex_wait` outcome for lifecycle state.
 
 ## Follow up, queue, steer, and interrupt
+
+The default is `auto`: it prompts when the child is idle and steers when the
+child is busy. Specify a flag only when you want different behavior. The flags
+are mutually exclusive.
+
+| CLI flag | `rex_send` delivery | Child idle | Child busy |
+| --- | --- | --- | --- |
+| none | `auto` | starts a new turn | steers the running turn |
+| `--steer` | `steer` | starts a new turn | joins the running turn after its current tool calls |
+| `--follow-up` / `--queue` | `queue` | starts a new turn | takes effect only after the running turn stops |
+| `--interrupt` | `interrupt` | starts a new turn | aborts the running turn, then starts a new prompt after Pi settles |
+
+Choose by intent:
+
+- `--steer`: adjust the current approach while preserving the running turn.
+- `--queue`: add a dependent next step that should not affect the current work.
+- `--interrupt`: abandon the current approach after reviewing the child's
+  transcript because it is stuck, off-track, or the user requested course
+  correction.
 
 Use the parent tool when acting as the parent agent:
 
@@ -157,15 +175,9 @@ rex-subagent send <handle> --steer "Stop refactoring; fix the test"  # busy: ste
 rex-subagent send <handle> --interrupt "Inspect the failing test instead" # busy: abort, then new prompt
 ```
 
-`--queue` is an alias for `--follow-up`. It waits until the agent stops.
-`--steer` (and the default while the agent is busy) injects the message into the
-running turn, after its current tool calls. A steer does not create a new turn.
-
-`--interrupt` aborts the current turn without stopping the run. The child keeps
-the message in its inbox until Pi settles, publishes the aborted turn's usage,
-and then sends the message as a new user prompt. It does not reset the session or
-discard messages already queued in Pi. If the current tool ignores Pi's abort
-signal, the interrupt remains pending; use `rex_stop` if the run itself must end.
+`--interrupt` keeps the run and session alive. It does not discard messages
+already queued in Pi. If the current tool ignores Pi's abort signal, the
+interrupt remains pending; use `rex_stop` if the run itself must end.
 
 `send` refuses stopped, gone or exited runs — a dead run never consumes
 messages. If Rex cannot be reached, the message is still queued but marked
