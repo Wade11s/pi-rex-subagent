@@ -67,6 +67,20 @@ export interface SpawnDeps {
 
 export class UsageError extends Error {}
 
+/** Environment names that can be exported safely by the generated `/bin/sh` script. */
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Refuse an `extraEnv` key that is not a shell identifier. Keys are exported
+ * unquoted, so a key containing `;`, whitespace or other shell syntax would run
+ * arbitrary commands in the child tab before Pi starts.
+ */
+export function assertValidEnvKeys(extraEnv: Record<string, string> | undefined): void {
+	for (const key of Object.keys(extraEnv ?? {})) {
+		if (!ENV_KEY.test(key)) throw new UsageError(`invalid environment variable name: ${key}`);
+	}
+}
+
 export function findExecutable(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
 	if (isAbsolute(name)) return isExecutable(name) ? name : undefined;
 	const entries = (env.PATH ?? "").split(delimiter).filter((entry) => entry.length > 0);
@@ -176,6 +190,7 @@ export interface ChildScriptOptions {
 
 /** Exports everything the child needs, then replaces the shell with the TUI. */
 export function buildChildScript(options: ChildScriptOptions): string {
+	assertValidEnvKeys(options.extraEnv);
 	const exports: string[] = [];
 	for (const key of ["PATH", "HOME", "PI_CODING_AGENT_DIR"] as const) {
 		const value = options.env[key];
@@ -304,6 +319,7 @@ export async function spawnRun(options: SpawnOptions, deps: SpawnDeps = {}): Pro
 			`nested rex subagents are disabled (already inside ${nested}); pass --allow-nested only when recursion is intended`,
 		);
 	}
+	assertValidEnvKeys(options.extraEnv);
 	const message = buildMessage(options.prompts, options.files);
 	const cwd = resolve(options.cwd);
 	if (!existsSync(cwd)) throw new UsageError(`cwd does not exist: ${cwd}`);

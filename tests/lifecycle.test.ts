@@ -1502,7 +1502,8 @@ test("readTranscript renders the child session and honours --tail", async () => 
 			].join("\n"),
 		);
 		assert.equal(readTranscript("abc123", {}, temp.env).text, "=== prompt 1 ===\ndo it\n\n=== answer 1 ===\ndone\n");
-		assert.equal(readTranscript("abc123", { tail: 1 }, temp.env).text, "done\n");
+		assert.equal(readTranscript("abc123", { tail: 1 }, temp.env).text, "");
+		assert.equal(readTranscript("abc123", { tail: 2 }, temp.env).text, "done\n");
 	} finally {
 		temp.cleanup();
 	}

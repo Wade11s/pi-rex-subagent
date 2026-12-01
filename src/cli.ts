@@ -13,7 +13,7 @@ import {
 	transcriptOutput,
 	waitOutcomeEntries,
 } from "./contracts.ts";
-import { UsageError, asSpawnOptions, spawnRun, type SpawnOptions } from "./launch.ts";
+import { UsageError, asSpawnOptions, assertValidEnvKeys, spawnRun, type SpawnOptions } from "./launch.ts";
 import { SPAWN_OPTIONS, spawnHelp, spawnParseTable } from "./spawn-spec.ts";
 import { reconcileSetup } from "./setup.ts";
 import type { Delivery } from "./inbox.ts";
@@ -220,7 +220,7 @@ async function commandSend(values: Record<string, unknown>, positionals: string[
 
 async function commandLogs(values: Record<string, unknown>, positionals: string[]): Promise<number> {
 	const handle = requireHandle(positionals);
-	const tail = values.tail ? Number(values.tail) : undefined;
+	const tail = parseTail(values.tail);
 	const transcript = readTranscript(handle, { tail });
 	if (values.json) {
 		process.stdout.write(`${JSON.stringify(transcriptOutput(handle, transcript, { tail }), null, 2)}\n`);
@@ -296,7 +296,16 @@ function parseEnvPairs(pairs: string[]): Record<string, string> {
 		if (index <= 0) throw new CliError(`--env expects KEY=VALUE, got ${pair}`, 2);
 		env[pair.slice(0, index)] = pair.slice(index + 1);
 	}
+	assertValidEnvKeys(env);
 	return env;
+}
+
+function parseTail(value: unknown): number | undefined {
+	if (value === undefined) return undefined;
+	const raw = String(value);
+	const tail = Number(raw);
+	if (!Number.isInteger(tail) || tail <= 0) throw new CliError(`--tail expects a positive integer, got ${raw}`, 2);
+	return tail;
 }
 
 /**

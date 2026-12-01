@@ -74,12 +74,18 @@ function cli(env: NodeJS.ProcessEnv, args: string[], timeoutMs = 30_000): Promis
  * One real `rex_spawn` call in a parent process whose environment is the
  * fixture's, so the tool resolves the fake Rex CLI and child Pi from PATH.
  */
-function spawnViaTool(fixture: Fixture, params: Record<string, unknown>, parentSessionId = "parent-session"): Promise<ToolResponse> {
+function spawnViaTool(
+	fixture: Fixture,
+	params: Record<string, unknown>,
+	parentSessionId = "parent-session",
+	processCwd?: string,
+): Promise<ToolResponse> {
 	const paramsPath = join(fixture.dir, "spawn-params.json");
 	writeFileSync(paramsPath, JSON.stringify(params));
 	return new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [join(here, "fixtures", "spawn-parent.mjs"), paramsPath, parentSessionId, fixture.dir], {
 			env: fixture.env,
+			...(processCwd === undefined ? {} : { cwd: processCwd }),
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		let stdout = "";
@@ -278,13 +284,21 @@ test("rex_spawn takes one primary prompt and cannot choose the parent session or
 		assert.ok(!script.includes("spoofed-pi"), "the tool cannot select an arbitrary Pi executable");
 		assert.ok(script.includes(`exec '${join(fixture.dir, "bin", "pi")}'`), "the child Pi is the one on PATH");
 
-		const properties = Object.keys(required(parameters.properties, "the rex_spawn schema properties"));
+		const parameterSchemas = required(parameters.properties, "the rex_spawn schema properties") as Record<
+			string,
+			{ description?: string }
+		>;
+		const properties = Object.keys(parameterSchemas);
 		for (const absent of ["parentSessionId", "piBinary", "prompts"]) {
 			assert.ok(!properties.includes(absent), `${absent} must stay outside the tool contract`);
 		}
 		for (const present of ["prompt", "files", "extraEnv", "noExtensions", "noSkills", "noContextFiles", "noMcp"]) {
 			assert.ok(properties.includes(present), `${present} must be offered to the tool caller`);
+			assert.equal(typeof parameterSchemas[present]?.description, "string", `${present} must describe itself to the caller`);
 		}
+		assert.equal(parameterSchemas.prompt?.description, "Message to queue");
+		assert.match(parameterSchemas.extraEnv?.description ?? "", /Extra env var for the child/);
+		assert.match(parameterSchemas.files?.description ?? "", /Append a file to the message/);
 	} finally {
 		await stopRuns(fixture.env, handles);
 		fixture.cleanup();
@@ -302,6 +316,58 @@ test("the CLI keeps repeatable prompts that the tool contract does not take", as
 		assert.equal(required(runDir(handle, fixture.env).record(), "the run record").prompt, "first\n\nsecond");
 	} finally {
 		await stopRuns(fixture.env, handles);
+		fixture.cleanup();
+	}
+});
+
+test("rex_spawn rejects a non-string primary prompt in the tool mapping", async () => {
+	const fixture = setup();
+	try {
+		const { result } = await spawnViaTool(fixture, { prompt: ["first", "second"] });
+		assert.equal(result.isError, true);
+		assert.match(result.content[0]?.text ?? "", /one primary prompt/);
+		assert.deepEqual(listRecords(fixture.env), []);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("invalid extraEnv keys are rejected by both surfaces before a run record exists", async () => {
+	const fixture = setup();
+	try {
+		const key = "FOO; echo INJECTED";
+		const fromCli = await cli(fixture.env, ["spawn", "--cwd", fixture.dir, "--prompt", "x", "--env", `${key}=1`, "--json"]);
+		assert.equal(fromCli.code, 2, fromCli.stderr);
+		assert.match(fromCli.stderr, /invalid environment variable name/);
+		assert.deepEqual(listRecords(fixture.env), []);
+
+		const { result } = await spawnViaTool(fixture, { prompt: "x", extraEnv: { [key]: "1" } });
+		assert.equal(result.isError, true);
+		assert.match(result.content[0]?.text ?? "", /invalid environment variable name/);
+		assert.deepEqual(listRecords(fixture.env), []);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("tool files resolve against the parent cwd, not the process cwd", async () => {
+	const fixture = setup();
+	const elsewhere = tempEnv();
+	const handles: string[] = [];
+	try {
+		const parentBrief = join(fixture.dir, "brief.md");
+		writeFileSync(parentBrief, "parent cwd body\n");
+		writeFileSync(join(elsewhere.dir, "brief.md"), "process cwd body\n");
+		const { result } = await spawnViaTool(fixture, { prompt: "read the brief", name: "cwd-files", files: ["brief.md"] }, "parent-session", elsewhere.dir);
+		assert.equal(result.isError, undefined, result.content[0]?.text);
+		const handle = spawnedHandle(result);
+		handles.push(handle);
+		const record = required(runDir(handle, fixture.env).record(), "the run record");
+		assert.equal(record.prompt, `read the brief\n\n--- ${parentBrief} ---\nparent cwd body\n`);
+		assert.ok(!record.prompt.includes("process cwd body"), "the process cwd file is not attached");
+	} finally {
+		await stopRuns(fixture.env, handles);
+		elsewhere.cleanup();
 		fixture.cleanup();
 	}
 });

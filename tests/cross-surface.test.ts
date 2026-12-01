@@ -356,14 +356,19 @@ test("list, status and transcript tool details match the canonical CLI JSON for 
 		assert.equal(tail.details.tail, 2);
 		assert.deepEqual(tail.details.messages, [{ role: "assistant", turn: 1, text: "fake answer" }]);
 
-		// The smallest window must not publish a message whose text is absent.
+		// The legacy window counts the trailing newline segment: tail 1 is empty, and
+		// tail 2 keeps the last visible line with its message.
 		const edge = await parent.execute("rex_logs", { handle, tail: 1 });
 		assert.equal(edge.isError, undefined);
-		assert.equal(edge.details.text, "fake answer\n");
-		assert.deepEqual(edge.details.messages, [{ role: "assistant", turn: 1, text: "fake answer" }]);
+		assert.equal(edge.details.text, "");
+		assert.deepEqual(edge.details.messages, []);
 		const edgeCli = await cli(fixture.env, ["logs", handle, "--tail", "1", "--json"]);
 		assert.equal(edgeCli.code, 0, edgeCli.stderr);
 		assert.deepEqual(edge.details, JSON.parse(edgeCli.stdout));
+		const smallest = await parent.execute("rex_logs", { handle, tail: 2 });
+		assert.equal(smallest.isError, undefined);
+		assert.equal(smallest.details.text, "fake answer\n");
+		assert.deepEqual(smallest.details.messages, [{ role: "assistant", turn: 1, text: "fake answer" }]);
 	} finally {
 		fixture.cleanup();
 	}

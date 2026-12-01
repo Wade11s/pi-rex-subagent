@@ -52,6 +52,12 @@ export interface SpawnOutcome {
 	reusedBatch: boolean;
 }
 
+/**
+ * These three public shapes deliberately alias the lifecycle results. The
+ * lifecycle type is the source of truth and the identity adapters publish it
+ * under the public names, so a field added there reaches both surfaces on
+ * purpose rather than drifting through a second definition.
+ */
 /** One queued message's delivery decision; the lifecycle result is the source of truth. */
 export type SendOutcome = SendResult;
 

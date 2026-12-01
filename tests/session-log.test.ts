@@ -122,14 +122,15 @@ test("readTranscriptFromSession with tailLines renders only recent turns", () =>
 		}
 		sessionFile(temp.dir, "long.jsonl", lines);
 		const full = readTranscriptFromSession(temp.dir);
+		// The legacy window counts newline-separated segments, including the
+		// trailing empty segment, so tail 4 keeps three visible lines.
 		const tail = readTranscriptFromSession(temp.dir, { tailLines: 4 });
 		assert.deepEqual(tail, {
-			messages: [
-				{ role: "user", turn: 20, text: "task 20" },
-				{ role: "assistant", turn: 20, text: "answer 20" },
-			],
-			text: "task 20\n\n=== answer 20 ===\nanswer 20\n",
+			messages: [{ role: "assistant", turn: 20, text: "answer 20" }],
+			text: "\n=== answer 20 ===\nanswer 20\n",
 		});
+		assert.equal(readTranscriptFromSession(temp.dir, { tailLines: 2 }).text, "answer 20\n");
+		assert.deepEqual(readTranscriptFromSession(temp.dir, { tailLines: 1 }), { messages: [], text: "" });
 		assert.match(tail.text, /answer 20/);
 		assert.ok(!tail.text.includes("answer 18"), "lines before the tail are not rendered");
 		assert.equal(full.text.endsWith("answer 20\n"), true);

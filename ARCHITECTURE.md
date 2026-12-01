@@ -267,10 +267,12 @@ probing command (`status`, `wait`, `list --json`) corrects it.
 ## Public surfaces and the accounting boundary
 
 Two surfaces share this state machine: the Pi parent tools and the
-`rex-subagent` CLI. Neither has its own lifecycle logic, and `src/contracts.ts`
-is the only place the canonical lifecycle shapes and adapters live; each
-surface still owns its human presentation and the tool-only accounting
-extension.
+`rex-subagent` CLI. Neither has its own lifecycle logic. `src/contracts.ts`
+pins the public shapes and adapters; `SendOutcome`, `WaitOutcomeEntry` and
+`StopOutcome` are deliberate aliases of the lifecycle results with identity
+adapters, so those three keep `src/lifecycle.ts` as their source of truth rather
+than being duplicated. Each surface still owns its human presentation and the
+tool-only accounting extension.
 
 - `rex_list`, `rex_status` and `rex_logs` are read-only inspection. They reuse
   `listRuns`, `describeRun` and `readTranscript`, never observe Usage, never
@@ -302,18 +304,21 @@ tool-only extensions: `src/contracts.ts` deliberately has no accounting shape.
 ## Logs
 
 `logs --tail N` renders only the last ~1 MB of the newest session JSONL, then
-keeps the final N rendered lines — long sessions must not make the CLI slow or
-heavy. The final newline is not a line, so `--tail 1` keeps the last visible
-line rather than an empty one. The transcript numbering (`=== prompt k ===`) is
-relative to the messages that were actually read; with a truncated tail, `k`
-starts at the first complete message in the window.
+keeps the final N newline-separated segments of the rendered transcript — long
+sessions must not make the CLI slow or heavy. The rendered text ends with a
+newline, so the legacy window is N−1 visible lines: `--tail 1` keeps nothing
+and `--tail 2` keeps the last visible line. The transcript numbering
+(`=== prompt k ===`) is relative to the messages that were actually read; with a
+truncated tail, `k` starts at the first complete message in the window.
 
-`logs` and `rex_logs` render the same transcript, and the tail window applies
-the same line count to the rendered `text` and the structured `messages`.
-`logs --json` and the `rex_logs` details carry the structured
+`logs` and `rex_logs` render the same transcript, and the same legacy tail
+window selects both the rendered `text` and the structured `messages`. A
+message that begins before the selected window is kept whole when it contributes
+visible text to that window, so `messages` never includes a message the window
+does not reach. `logs --json` and the `rex_logs` details carry the structured
 `role`/`turn`/`text` messages next to the rendered `text`, so automation need
-not parse the human form. `rex_logs` rejects a negative `tail` instead of
-silently reading the whole session.
+not parse the human form. `rex_logs` and the CLI reject a `tail` that is not a
+positive integer instead of silently reading the whole session.
 
 ## Command runner limits
 

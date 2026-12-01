@@ -69,9 +69,11 @@ convenience for scripted launches. Optional parameters include `cwd`,
 `provider`, `model`, `thinking`, `theme`, `tools`, `excludeTools`, `group`,
 `batch` and `allowNested`, plus:
 
-- `files`: paths appended to the prompt as `--- <path> ---` sections;
+- `files`: paths, relative to the parent's `cwd`, appended to the prompt as
+  `--- <path> ---` sections;
 - `extraEnv`: extra environment variables, because the child inherits only
-  `PATH`, `HOME` and `PI_CODING_AGENT_DIR`;
+  `PATH`, `HOME` and `PI_CODING_AGENT_DIR`; these pairs are applied after those
+  built-ins and may override them;
 - `noExtensions`, `noSkills`, `noContextFiles`, `noMcp`: start the child
   without extensions, skills, context files or MCP servers.
 
@@ -129,7 +131,9 @@ Call `rex_status` or `rex_logs` with one handle:
 ```
 
 Read the full `rex_logs` transcript for a final result; `tail` is only for
-recent progress while an agent is still running. None of these tools observes
+recent progress while an agent is still running. `tail` must be a positive
+integer and keeps the legacy newline-segment window, so `tail: 2` is the last
+visible line. None of these tools observes
 Usage or claims ownership. A missing or empty final response is not a completed
 result: inspect `rex_status`, wait again or retry the read as appropriate. Logs
 contain only user/assistant text, so inspect changed files and rerun relevant

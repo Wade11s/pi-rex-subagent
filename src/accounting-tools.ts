@@ -1,9 +1,10 @@
+import { resolve } from "node:path";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { UsageObserver, accountingDetails, type AccountingDetails, type AccountingKind } from "./accounting.ts";
 import { spawnOutcome, stopOutcome, waitOutcomeEntries, type SpawnOutcome } from "./contracts.ts";
 import { FinalizeStopError, finalizeStop, terminalHandlesOf } from "./finalize-stop.ts";
-import { asSpawnOptions, spawnRun, type SpawnOptions, type SpawnResult } from "./launch.ts";
+import { UsageError, asSpawnOptions, spawnRun, type SpawnOptions, type SpawnResult } from "./launch.ts";
 import {
 	describeRun,
 	stopRun,
@@ -50,18 +51,34 @@ function errorResult(error: unknown, kind: AccountingKind, parentSessionId: stri
  * The `rex_spawn` parameters as spawn options. A `message` row always becomes a
  * list — the tool's one primary prompt arrives as a string, its file list as a
  * list — an `env` row arrives as one object of pairs, and the working directory
- * falls back to the caller's.
+ * falls back to the caller's. Relative files resolve against the parent's cwd,
+ * not the process cwd, because Pi never changes the process directory when a
+ * session is resumed elsewhere.
  */
 function spawnOptionsFromTool(params: Record<string, unknown>, cwd: string, parentSessionId: string): SpawnOptions {
 	const options: Record<string, unknown> = { parentSessionId };
 	for (const row of spawnRowsFor("tool")) {
 		const value = params[row.toolName ?? row.field];
 		if (value === undefined) continue;
-		options[row.field] = row.kind === "message" ? messageParts(value) : value;
+		if (row.field === "files") options.files = promptFiles(value, cwd);
+		else if (row.field === "prompts") options.prompts = primaryPrompt(value);
+		else options[row.field] = row.kind === "message" ? messageParts(value) : value;
 	}
 	options.files ??= [];
 	options.cwd ??= cwd;
 	return asSpawnOptions(options);
+}
+
+/** The tool's one primary prompt, enforced here because a direct harness bypasses Pi's schema. */
+function primaryPrompt(value: unknown): string[] {
+	if (typeof value !== "string") throw new UsageError("rex_spawn takes one primary prompt as a string");
+	return [value];
+}
+
+/** A file list resolved against the parent session's cwd. */
+function promptFiles(value: unknown, cwd: string): string[] {
+	const entries = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+	return entries.filter((entry): entry is string => typeof entry === "string").map((file) => resolve(cwd, file));
 }
 
 /** One `message` row as the list the spawn path expects. */
