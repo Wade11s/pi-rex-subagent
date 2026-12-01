@@ -166,7 +166,7 @@ One run's canonical stop result: handle, `stopped`, `removed` and optional detai
 _Avoid_: stop status
 
 **Transcript** (`Transcript`):
-The structured child session: `messages` plus the rendered `text` that `logs` and `rex_logs` print. A line-limited transcript applies the same tail window to both.
+The structured child session: `messages` plus the rendered `text` that `logs` and `rex_logs` print. A line-limited transcript applies the same legacy tail window to both; a message that begins before the window is kept whole when it contributes visible text to that window.
 _Avoid_: log text
 
 **Transcript message** (`TranscriptMessage`):

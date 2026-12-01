@@ -178,6 +178,17 @@ test("cli logs --json returns a structured transcript and keeps the text output"
 		assert.equal(tailed.text, plainTail.stdout, "the structured text matches plain logs --tail");
 		assert.deepEqual(tailed.messages, [{ role: "assistant", turn: 1, text: "fake answer" }]);
 
+		// The legacy window includes the trailing newline segment: tail 1 prints
+		// nothing and tail 3 keeps the answer header plus its line.
+		const empty = await cli(fixture.env, ["logs", spawned.handle, "--tail", "1"]);
+		assert.equal(empty.code, 0, empty.stderr);
+		assert.equal(empty.stdout, "");
+		const emptyJson = JSON.parse((await cli(fixture.env, ["logs", spawned.handle, "--tail", "1", "--json"])).stdout);
+		assert.equal(emptyJson.text, "");
+		assert.deepEqual(emptyJson.messages, []);
+		const header = await cli(fixture.env, ["logs", spawned.handle, "--tail", "3"]);
+		assert.equal(header.stdout, "=== answer 1 ===\nfake answer\n");
+
 		await cli(fixture.env, ["stop", spawned.handle, "--remove", "--json"]);
 	} finally {
 		fixture.cleanup();
@@ -204,6 +215,19 @@ const SUMMARY_KEYS = [
 
 /** Accounting payloads belong to Pi tool results; CLI JSON must never carry them. */
 const ACCOUNTING_KEYS = ["usage", "details", "cursors", "runs", "kind", "parentSessionId"];
+
+test("cli logs rejects a --tail that is not a positive integer as usage", async () => {
+	const fixture = setup();
+	try {
+		for (const value of ["0", "-5", "1.5", "abc", "Infinity"]) {
+			const result = await cli(fixture.env, ["logs", "missing", `--tail=${value}`]);
+			assert.equal(result.code, 2, `--tail ${value} must be a usage error`);
+			assert.match(result.stderr, /--tail expects a positive integer/);
+		}
+	} finally {
+		fixture.cleanup();
+	}
+});
 
 test("cli json exposes the canonical lifecycle shapes without accounting fields", async () => {
 	const fixture = setup();

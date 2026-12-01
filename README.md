@@ -181,8 +181,12 @@ It carries no Usage delta and no accounting cursor: those stay in parent tool
 results. `logs --json` returns `{ "handle", "messages", "text" }`, where
 `messages` are the structured `role`/`turn`/`text` entries and `text` is
 exactly what plain `logs` prints; with `--tail` the object also carries `tail`
-with the applied line limit. The final newline is not a line, so the smallest
-tail still includes visible text, and `rex_logs` rejects a negative `tail`.
+with the applied line limit. The legacy tail window counts newline-separated
+segments, including the trailing empty segment, so `--tail N` prints N−1 visible
+lines: `--tail 1` prints nothing and `--tail 2` prints the last visible line.
+The same window selects `messages`, and a message that begins before it is kept
+whole when it contributes visible text to that window. `rex_logs` and the CLI
+reject a `tail` that is not a positive integer.
 
 `wait` and `stop` are lifecycle and management commands. They do not observe
 Usage and never advance the parent's accounting cursors — only the parent tools
@@ -218,7 +222,10 @@ Pi session.
 `spawn --env KEY=VALUE` (repeatable) exports extra variables into the child.
 The child environment is minimal by design — it inherits only `PATH`, `HOME`
 and `PI_CODING_AGENT_DIR` — so anything else the task needs (tokens, config
-locations) must be passed explicitly with `--env`.
+locations) must be passed explicitly with `--env`. The extra pairs are applied
+after those built-ins, so they can override `PATH`, `HOME` or
+`PI_CODING_AGENT_DIR`. Keys must be shell identifiers
+(`[A-Za-z_][A-Za-z0-9_]*`).
 
 `send` refuses runs that are `stopped`, `gone` or `exited`: nothing would ever
 consume the message. When Rex cannot be reached to confirm the process, the
@@ -305,9 +312,11 @@ and `allowNested` — launch the same child through either surface.
 
 The tool also exposes the remaining child-launch controls:
 
-- `files`: paths appended to the prompt as `--- <path> ---` sections;
+- `files`: paths appended to the prompt as `--- <path> ---` sections; relative
+  paths resolve against the parent's `cwd` for the tool;
 - `extraEnv`: extra environment variables, because a child inherits only
-  `PATH`, `HOME` and `PI_CODING_AGENT_DIR`;
+  `PATH`, `HOME` and `PI_CODING_AGENT_DIR`; these pairs are applied after those
+  built-ins and may override them;
 - `noExtensions`, `noSkills`, `noContextFiles`, `noMcp`: start the child
   without extensions, skills, context files or MCP servers.
 

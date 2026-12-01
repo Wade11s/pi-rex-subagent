@@ -149,6 +149,7 @@ export const SPAWN_SPEC = {
 		multiple: true,
 		toolValue: "string[]",
 		label: "Append a file to the message",
+		detail: "relative paths resolve against the caller's working directory; the tool uses the parent's cwd",
 		surfaces: ["cli", "tool"],
 	},
 	extraEnv: {
@@ -158,7 +159,8 @@ export const SPAWN_SPEC = {
 		multiple: true,
 		toolValue: "env",
 		label: "Extra env var for the child",
-		detail: "the child inherits only PATH, HOME and PI_CODING_AGENT_DIR",
+		detail:
+			"the child inherits PATH, HOME and PI_CODING_AGENT_DIR, and these pairs may override them; keys must be shell identifiers",
 		surfaces: ["cli", "tool"],
 	},
 	tools: {
@@ -282,9 +284,15 @@ export const spawnParameters = Type.Object(
 
 /** The value one `rex_spawn` parameter takes: a file list, an env map, a switch or a string. */
 function spawnParameterValue(row: SpawnOption): TSchema {
-	if (row.toolValue === "string[]") return Type.Array(Type.String());
-	if (row.toolValue === "env") return Type.Record(Type.String(), Type.String());
-	return row.arg === undefined ? Type.Boolean() : Type.String();
+	const description = spawnParameterDescription(row);
+	if (row.toolValue === "string[]") return Type.Array(Type.String(), { description });
+	if (row.toolValue === "env") return Type.Record(Type.String(), Type.String(), { description });
+	return row.arg === undefined ? Type.Boolean({ description }) : Type.String({ description });
+}
+
+/** The tool-facing description, derived from the same label and detail the help text prints. */
+function spawnParameterDescription(row: SpawnOption): string {
+	return row.detail === undefined ? row.label : `${row.label}; ${row.detail}`;
 }
 
 /**

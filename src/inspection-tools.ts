@@ -74,12 +74,12 @@ export function registerInspectionTools(pi: ExtensionAPI, deps: InspectionToolDe
 		description: "Read a Rex run's transcript, limited to the last lines when tail is set.",
 		parameters: Type.Object({
 			handle: Type.String(),
-			tail: Type.Optional(Type.Number({ minimum: 0, description: "Keep only the last N rendered lines" })),
+			tail: Type.Optional(Type.Number({ minimum: 1, description: "Keep only the last N transcript segments (positive integer)" })),
 		}),
 		async execute(_id, params, _signal, _update, _ctx) {
 			try {
-				if (params.tail !== undefined && (!Number.isFinite(params.tail) || params.tail < 0)) {
-					throw new Error("tail must be a non-negative number");
+				if (params.tail !== undefined && (!Number.isInteger(params.tail) || params.tail <= 0)) {
+					throw new Error("tail must be a positive integer");
 				}
 				const transcript = read(params.handle, { tail: params.tail });
 				const output: TranscriptOutput = transcriptOutput(params.handle, transcript, { tail: params.tail });

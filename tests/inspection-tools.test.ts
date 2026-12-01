@@ -249,22 +249,57 @@ test("rex_logs reads a full transcript and a tail that match CLI JSON", async ()
 		const tail = await execute("rex_logs", { handle: "alpha", tail: 4 });
 		assert.equal(tail.isError, undefined);
 		assert.equal(tail.details.tail, 4);
-		assert.match(tail.content[0].text, /answer 20/);
+		assert.equal(tail.details.text, "\n=== answer 20 ===\nanswer 20\n");
+		assert.deepEqual(tail.details.messages, [{ role: "assistant", turn: 20, text: "answer 20" }]);
 		assert.doesNotMatch(tail.content[0].text, /answer 18/);
 
 		const tailCli = await cli(fixture.env, ["logs", "alpha", "--tail", "4", "--json"]);
 		assert.equal(tailCli.code, 0, tailCli.stderr);
 		assert.deepEqual(tail.details, JSON.parse(tailCli.stdout));
+		const tailPlain = await cli(fixture.env, ["logs", "alpha", "--tail", "4"]);
+		assert.equal(tailPlain.stdout, tail.content[0].text);
 
-		// The narrowest window keeps the last rendered line and its message together.
-		const edge = await execute("rex_logs", { handle: "alpha", tail: 1 });
+		// The legacy window counts the trailing newline segment, so tail 1 is empty
+		// and tail 2 keeps the last visible line and its message.
+		const empty = await execute("rex_logs", { handle: "alpha", tail: 1 });
+		assert.equal(empty.isError, undefined);
+		assert.equal(empty.details.text, "");
+		assert.deepEqual(empty.details.messages, []);
+		const edge = await execute("rex_logs", { handle: "alpha", tail: 2 });
 		assert.equal(edge.isError, undefined);
 		assert.equal(edge.details.text, "answer 20\n");
 		assert.deepEqual(edge.details.messages, [{ role: "assistant", turn: 20, text: "answer 20" }]);
 
-		const invalid = await execute("rex_logs", { handle: "alpha", tail: -1 });
-		assert.equal(invalid.isError, true);
-		assert.match(invalid.content[0].text, /non-negative/);
+		for (const tailValue of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+			const invalid = await execute("rex_logs", { handle: "alpha", tail: tailValue });
+			assert.equal(invalid.isError, true, `tail ${tailValue} must be rejected`);
+			assert.match(invalid.content[0].text, /positive integer/);
+		}
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("a tail keeps a straddling message whole when it contributes visible text", async () => {
+	const fixture = setup();
+	try {
+		writeRun(fixture.env, "alpha", "parent-1", {
+			messages: [
+				{ role: "user", text: "task" },
+				{ role: "assistant", text: "line one\nline two\nline three" },
+			],
+		});
+		const execute = harness(fixture.env);
+		const tail = await execute("rex_logs", { handle: "alpha", tail: 3 });
+		assert.equal(tail.isError, undefined);
+		assert.equal(tail.details.text, "line two\nline three\n");
+		assert.deepEqual(tail.details.messages, [
+			{ role: "assistant", turn: 1, text: "line one\nline two\nline three" },
+		]);
+
+		const tailCli = await cli(fixture.env, ["logs", "alpha", "--tail", "3", "--json"]);
+		assert.equal(tailCli.code, 0, tailCli.stderr);
+		assert.deepEqual(tail.details, JSON.parse(tailCli.stdout));
 	} finally {
 		fixture.cleanup();
 	}

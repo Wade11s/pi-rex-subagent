@@ -121,9 +121,9 @@ function numberMessages(messages: readonly LogMessage[]): TranscriptMessage[] {
 	});
 }
 
-/** The positive line limit a caller asked for, if any. */
+/** The positive integer line limit a caller asked for, if any. */
 export function tailLineCount(value: number | undefined): number | undefined {
-	return value !== undefined && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
+	return value !== undefined && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
 /** Lines one rendered block occupies, trailing newline excluded. */
@@ -132,15 +132,17 @@ function blockLines(message: TranscriptMessage): number {
 }
 
 /**
- * The structured messages and rendered text for one window. The final newline
- * is not a line, so `tail: 1` keeps the last rendered line and the message it
- * belongs to, instead of an empty trailing line with a message beside it.
+ * The structured messages and rendered text for one window. The legacy tail
+ * counts newline-separated segments of the rendered text, including the final
+ * empty segment, so `tail: N` keeps N-1 visible lines: `tail: 1` keeps nothing
+ * and `tail: 2` keeps the last line. A message that begins before the window is
+ * kept whole only when it contributes visible text to that window.
  */
 function transcriptOf(messages: readonly TranscriptMessage[], tailLines: number | undefined): Transcript {
 	const rendered = renderTranscript(messages);
 	if (tailLines === undefined) return { messages: [...messages], text: rendered };
 	if (rendered.length === 0) return { messages: [], text: "" };
-	const lines = (rendered.endsWith("\n") ? rendered.slice(0, -1) : rendered).split("\n");
+	const lines = rendered.split("\n");
 	const windowStart = Math.max(0, lines.length - tailLines);
 	const kept: TranscriptMessage[] = [];
 	let start = 0;
@@ -149,14 +151,16 @@ function transcriptOf(messages: readonly TranscriptMessage[], tailLines: number 
 		if (end >= windowStart) kept.push(message);
 		start = end + 2;
 	}
-	return { messages: kept, text: `${lines.slice(windowStart).join("\n")}\n` };
+	return { messages: kept, text: lines.slice(windowStart).join("\n") };
 }
 
 /**
  * Read the child session as a transcript. The child is a normal TUI Pi, so its
  * session file is the record of what happened; nothing needs to be captured
  * from the terminal. With `tailLines`, only the end of a long session is read,
- * and the structured messages cover the same tail window as the text.
+ * and the structured messages cover the same legacy window as the text: a
+ * message that begins before the window is kept whole when it contributes
+ * visible text to that window.
  */
 export function readTranscriptFromSession(sessionsDir: string, options: { tailLines?: number } = {}): Transcript {
 	const file = newestSessionFile(sessionsDir);
