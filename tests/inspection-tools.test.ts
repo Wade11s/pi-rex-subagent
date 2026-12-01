@@ -255,6 +255,16 @@ test("rex_logs reads a full transcript and a tail that match CLI JSON", async ()
 		const tailCli = await cli(fixture.env, ["logs", "alpha", "--tail", "4", "--json"]);
 		assert.equal(tailCli.code, 0, tailCli.stderr);
 		assert.deepEqual(tail.details, JSON.parse(tailCli.stdout));
+
+		// The narrowest window keeps the last rendered line and its message together.
+		const edge = await execute("rex_logs", { handle: "alpha", tail: 1 });
+		assert.equal(edge.isError, undefined);
+		assert.equal(edge.details.text, "answer 20\n");
+		assert.deepEqual(edge.details.messages, [{ role: "assistant", turn: 20, text: "answer 20" }]);
+
+		const invalid = await execute("rex_logs", { handle: "alpha", tail: -1 });
+		assert.equal(invalid.isError, true);
+		assert.match(invalid.content[0].text, /non-negative/);
 	} finally {
 		fixture.cleanup();
 	}

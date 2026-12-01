@@ -121,19 +121,27 @@ function numberMessages(messages: readonly LogMessage[]): TranscriptMessage[] {
 	});
 }
 
+/** The positive line limit a caller asked for, if any. */
+export function tailLineCount(value: number | undefined): number | undefined {
+	return value !== undefined && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
+}
+
 /** Lines one rendered block occupies, trailing newline excluded. */
 function blockLines(message: TranscriptMessage): number {
 	return message.text.split("\n").length + 1;
 }
 
 /**
- * The messages a line-limited transcript still covers: blocks that do not end
- * before the window, plus the last block when the window is only separators.
+ * The structured messages and rendered text for one window. The final newline
+ * is not a line, so `tail: 1` keeps the last rendered line and the message it
+ * belongs to, instead of an empty trailing line with a message beside it.
  */
-function tailMessages(messages: readonly TranscriptMessage[], tailLines: number): TranscriptMessage[] {
-	// Blocks are joined by one blank line and the rendering ends with a newline.
-	const total = messages.reduce((lines, message) => lines + blockLines(message), 0) + Math.max(0, messages.length - 1) + 1;
-	const windowStart = total - tailLines;
+function transcriptOf(messages: readonly TranscriptMessage[], tailLines: number | undefined): Transcript {
+	const rendered = renderTranscript(messages);
+	if (tailLines === undefined) return { messages: [...messages], text: rendered };
+	if (rendered.length === 0) return { messages: [], text: "" };
+	const lines = (rendered.endsWith("\n") ? rendered.slice(0, -1) : rendered).split("\n");
+	const windowStart = Math.max(0, lines.length - tailLines);
 	const kept: TranscriptMessage[] = [];
 	let start = 0;
 	for (const message of messages) {
@@ -141,8 +149,7 @@ function tailMessages(messages: readonly TranscriptMessage[], tailLines: number)
 		if (end >= windowStart) kept.push(message);
 		start = end + 2;
 	}
-	if (kept.length === 0 && messages.length > 0) return [messages[messages.length - 1] as TranscriptMessage];
-	return kept;
+	return { messages: kept, text: `${lines.slice(windowStart).join("\n")}\n` };
 }
 
 /**
@@ -154,15 +161,7 @@ function tailMessages(messages: readonly TranscriptMessage[], tailLines: number)
 export function readTranscriptFromSession(sessionsDir: string, options: { tailLines?: number } = {}): Transcript {
 	const file = newestSessionFile(sessionsDir);
 	if (!file) return { messages: [], text: "" };
-	const tailLines = options.tailLines !== undefined && options.tailLines > 0 ? options.tailLines : undefined;
+	const tailLines = tailLineCount(options.tailLines);
 	const messages = numberMessages(readSessionMessages(file, tailLines === undefined ? {} : { tailBytes: TAIL_READ_BYTES }));
-	const rendered = renderTranscript(messages);
-	if (tailLines === undefined) return { messages, text: rendered };
-	const lines = rendered.split("\n");
-	return { messages: tailMessages(messages, tailLines), text: lines.slice(Math.max(0, lines.length - tailLines)).join("\n") };
-}
-
-/** The rendered transcript; the human-readable form of `readTranscriptFromSession`. */
-export function transcriptFromSession(sessionsDir: string, options: { tailLines?: number } = {}): string {
-	return readTranscriptFromSession(sessionsDir, options).text;
+	return transcriptOf(messages, tailLines);
 }

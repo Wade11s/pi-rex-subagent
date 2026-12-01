@@ -1,5 +1,6 @@
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { sendOutcome, type SendOutcome } from "./contracts.ts";
 import type { Delivery } from "./inbox.ts";
 import { sendMessage, type SendResult } from "./lifecycle.ts";
 import { readRecord, type RunRecord } from "./record.ts";
@@ -10,7 +11,7 @@ export interface SendToolDeps {
 	read?: (handle: string) => RunRecord | undefined;
 }
 
-type SendToolResult = AgentToolResult<SendResult | Record<string, never>>;
+type SendToolResult = AgentToolResult<SendOutcome | Record<string, never>>;
 
 function deliveryFromTool(value: unknown): Delivery {
 	if (value === undefined) return "auto";
@@ -45,7 +46,7 @@ export function registerSendTool(pi: ExtensionAPI, deps: SendToolDeps = {}): voi
 					const hint = record.parentSessionId === undefined ? "; call rex_adopt first for a CLI-created run" : "";
 					throw new Error(`run ${params.handle} is not owned by this parent session${hint}`);
 				}
-				const result = await send(params.handle, params.message, { delivery: deliveryFromTool(params.delivery) });
+				const result = sendOutcome(await send(params.handle, params.message, { delivery: deliveryFromTool(params.delivery) }));
 				return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
 			} catch (error) {
 				signal?.throwIfAborted();

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { newestSessionFile, readSessionMessages, transcriptFromSession } from "../src/session-log.ts";
+import { newestSessionFile, readSessionMessages, readTranscriptFromSession } from "../src/session-log.ts";
 import { tempEnv } from "./helpers.ts";
 
 function entry(value: unknown): string {
@@ -55,7 +55,7 @@ test("newestSessionFile picks the most recently modified session", () => {
 	}
 });
 
-test("transcriptFromSession numbers prompts and answers", () => {
+test("readTranscriptFromSession numbers prompts and answers", () => {
 	const temp = tempEnv();
 	try {
 		sessionFile(temp.dir, "2026-01-01_aaa.jsonl", [
@@ -70,17 +70,17 @@ test("transcriptFromSession numbers prompts and answers", () => {
 			"=== prompt 2 ===\nsecond task",
 			"=== answer 2 ===\nsecond answer",
 		].join("\n\n");
-		assert.equal(transcriptFromSession(temp.dir), `${expected}\n`);
+		assert.equal(readTranscriptFromSession(temp.dir).text, `${expected}\n`);
 	} finally {
 		temp.cleanup();
 	}
 });
 
-test("transcriptFromSession returns empty text without a session", () => {
+test("readTranscriptFromSession returns empty text without a session", () => {
 	const temp = tempEnv();
 	try {
-		assert.equal(transcriptFromSession(join(temp.dir, "none")), "");
-		assert.equal(transcriptFromSession(temp.dir), "");
+		assert.equal(readTranscriptFromSession(join(temp.dir, "none")).text, "");
+		assert.equal(readTranscriptFromSession(temp.dir).text, "");
 	} finally {
 		temp.cleanup();
 	}
@@ -110,7 +110,7 @@ test("readSessionMessages tailBytes reads only the end of a long session", () =>
 	}
 });
 
-test("transcriptFromSession with tailLines renders only recent turns", () => {
+test("readTranscriptFromSession with tailLines renders only recent turns", () => {
 	const temp = tempEnv();
 	try {
 		const lines: string[] = [];
@@ -121,11 +121,18 @@ test("transcriptFromSession with tailLines renders only recent turns", () => {
 			);
 		}
 		sessionFile(temp.dir, "long.jsonl", lines);
-		const full = transcriptFromSession(temp.dir);
-		const tail = transcriptFromSession(temp.dir, { tailLines: 4 });
-		assert.equal(tail, full.split("\n").slice(-4).join("\n"));
-		assert.match(tail, /answer 20/);
-		assert.ok(!tail.includes("answer 18"), "lines before the tail are not rendered");
+		const full = readTranscriptFromSession(temp.dir);
+		const tail = readTranscriptFromSession(temp.dir, { tailLines: 4 });
+		assert.deepEqual(tail, {
+			messages: [
+				{ role: "user", turn: 20, text: "task 20" },
+				{ role: "assistant", turn: 20, text: "answer 20" },
+			],
+			text: "task 20\n\n=== answer 20 ===\nanswer 20\n",
+		});
+		assert.match(tail.text, /answer 20/);
+		assert.ok(!tail.text.includes("answer 18"), "lines before the tail are not rendered");
+		assert.equal(full.text.endsWith("answer 20\n"), true);
 	} finally {
 		temp.cleanup();
 	}

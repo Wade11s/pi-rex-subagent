@@ -135,6 +135,44 @@ The default `wait`: every handle resolves before it returns. `--any` returns wha
 The success rule for `exited`: exit code 0 **and** agentState `idle` **and** at least one turn ran **and** nothing left queued. Exit 0 alone proves nothing.
 _Avoid_: success check, ok flag
 
+### Public results
+
+**Inspection**:
+The read-only parent tools `rex_list`, `rex_status` and `rex_logs`. Inspection reuses the lifecycle and transcript readers, and never observes Usage, claims ownership or mutates a run.
+_Avoid_: query, read API
+
+**Run summary** (`RunSummary`):
+The canonical lifecycle fields for one run that `list` and `rex_list` publish: handle, name, group, display state, turn and process axes, turn count, model, `cwd` and Rex ids.
+_Avoid_: list item, row
+
+**Run detail** (`RunDetail`):
+A run summary plus the diagnostics `status` and `rex_status` read: `error`, `stopError` and `detail`.
+_Avoid_: full status, verbose row
+
+**Spawn outcome** (`SpawnOutcome`):
+The canonical result of a successful launch: handle, name, session/window/block ids and `reusedBatch`. `rex_spawn` publishes it beside its accounting details.
+_Avoid_: spawn result (when the accounting payload is meant)
+
+**Send outcome** (`SendOutcome`):
+The canonical result of queueing a message: inbox message number, delivery, `queuedBehindRunningTurn` and `unconfirmed`.
+_Avoid_: send result shape
+
+**Wait outcome entry** (`WaitOutcomeEntry`):
+One run's canonical wait outcome, shared by `wait --json` and the `rex_wait` tool: handle, outcome, display state, turn, process exit code and optional diagnostics.
+_Avoid_: wait result copy
+
+**Stop outcome** (`StopOutcome`):
+One run's canonical stop result: handle, `stopped`, `removed` and optional detail. `stopped: false` keeps the record for a retry. The `rex_stop` tool also keeps the legacy `stopped` object and `removed` field, and adds this outcome beside them.
+_Avoid_: stop status
+
+**Transcript** (`Transcript`):
+The structured child session: `messages` plus the rendered `text` that `logs` and `rex_logs` print. A line-limited transcript applies the same tail window to both.
+_Avoid_: log text
+
+**Transcript message** (`TranscriptMessage`):
+One user or assistant message in a transcript: `role`, `text`, and the 1-based prompt number `turn`.
+_Avoid_: log line, chat entry
+
 ### Accounting
 
 **Usage snapshot**:
