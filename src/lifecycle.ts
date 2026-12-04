@@ -130,7 +130,8 @@ export async function pinnedLocation(
 /**
  * validateRex costs one `rex whoami` per call. Batch operations would repeat it
  * for every run on the same server, so cache the validation briefly per runner.
- * Mutating operations (stop, open) still use the uncached pinnedLocation.
+ * Mutating operations (stop, open) and the accounting-aware stop's pre-stop
+ * classification still use the uncached validation.
  */
 const LOCATION_TTL_MS = 10_000;
 const locationCache = new WeakMap<CommandRunner, Map<string, { location: Promise<RexLocation>; at: number }>>();
