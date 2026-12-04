@@ -53,13 +53,6 @@ export interface RexResources {
 	blockId: string;
 }
 
-/** Where the spawning Pi ran, so a child can offer `/back`. */
-export interface ParentRexLocation {
-	sessionId: string;
-	windowId?: string;
-	blockId?: string;
-}
-
 export type RecordState = "starting" | "running" | "exited" | "stopped" | "failed";
 
 export interface RunRecord {
@@ -75,7 +68,6 @@ export interface RunRecord {
 	thinking?: string;
 	launchArgs: string[];
 	parentSessionId?: string;
-	parentRex?: ParentRexLocation;
 	rex: RexResources;
 	state: RecordState;
 	error?: string;
@@ -131,18 +123,6 @@ function text(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function parseParentRex(value: unknown): ParentRexLocation | undefined {
-	const raw = asRecord(value);
-	const sessionId = text(raw?.sessionId);
-	if (!sessionId) return undefined;
-	const parsed: ParentRexLocation = { sessionId };
-	const windowId = text(raw?.windowId);
-	const blockId = text(raw?.blockId);
-	if (windowId) parsed.windowId = windowId;
-	if (blockId) parsed.blockId = blockId;
-	return parsed;
-}
-
 export function parseRecord(value: unknown): RunRecord | undefined {
 	const raw = asRecord(value);
 	if (!raw || raw.version !== 1) return undefined;
@@ -183,7 +163,6 @@ export function parseRecord(value: unknown): RunRecord | undefined {
 		thinking: text(raw.thinking),
 		launchArgs,
 		parentSessionId: text(raw.parentSessionId),
-		parentRex: parseParentRex(raw.parentRex),
 		rex: { endpoint, hostId, ...(instanceId ? { instanceId } : {}), sessionId, windowId, blockId },
 		state: state as RecordState,
 		error: text(raw.error),

@@ -230,10 +230,6 @@ Pi's own OSC 7501 reports (`working`, `blocked`, `done`, `error`). This package 
 Asking a connected Rex app to select the run's tab. It changes what is shown and nothing else.
 _Avoid_: focus, attach
 
-**/back**:
-The child-side command that asks the Rex app to select the parent's tab, using the `parentRex` location recorded at spawn.
-_Avoid_: return, exit
-
 **Prune**:
 Deleting records of runs whose Rex window is already gone. Never deletes a run that might still be alive.
 _Avoid_: clean, gc, sweep

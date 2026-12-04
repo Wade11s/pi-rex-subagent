@@ -124,6 +124,31 @@ test("writeRecord, updateRecord and listRecords round-trip", () => {
 	}
 });
 
+test("a record that still carries a parent tab location keeps parsing", () => {
+	const temp = tempEnv();
+	try {
+		const dir = runDirFor(baseRecord.handle, temp.env);
+		mkdirSync(dir, { recursive: true });
+		// Written by a version whose child offered `/back`: the field is gone, the run is not.
+		const legacy = {
+			...baseRecord,
+			parentRex: { sessionId: "session:parent", windowId: "window:parent", blockId: "block:parent" },
+		};
+		writeFileSync(join(dir, "metadata.json"), `${JSON.stringify(legacy, null, 2)}\n`);
+		const parsed = readRecord(baseRecord.handle, temp.env);
+		assert.ok(parsed, "an old record must keep parsing after the upgrade");
+		assert.equal(parsed.state, "running");
+		assert.deepEqual(parsed.rex, baseRecord.rex);
+		assert.equal("parentRex" in parsed, false, "the removed parent tab location is ignored");
+		// Writing the record back drops the dead field from disk.
+		writeRecord(parsed, temp.env);
+		const onDisk = JSON.parse(readFileSync(join(dir, "metadata.json"), "utf8")) as Record<string, unknown>;
+		assert.equal("parentRex" in onDisk, false);
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("listRecords skips a malformed directory instead of failing", () => {
 	const temp = tempEnv();
 	try {
