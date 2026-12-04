@@ -280,6 +280,7 @@ async function commandDoctor(values: Record<string, unknown>): Promise<number> {
 	else {
 		process.stdout.write(`endpoint  ${report.endpoint}\n`);
 		process.stdout.write(`host      ${report.hostId}\n`);
+		process.stdout.write(`rex       ${report.rexVersion ?? "-"} (API revision ${report.apiRevision ?? "-"})\n`);
 		process.stdout.write(`version   ${report.version ?? "-"}\n`);
 		process.stdout.write(`sessions  ${report.sessions}\n`);
 		process.stdout.write(`apps      ${report.apps.join(", ") || "none connected"}\n`);

@@ -4,9 +4,11 @@ import * as rex from "../src/rex.ts";
 import {
 	RexError,
 	addWindow,
+	closeWindow,
 	createSession,
 	defaultRunner,
 	discoverRex,
+	killSession,
 	listApps,
 	listSessions,
 	listWindows,
@@ -20,7 +22,14 @@ import { fakeRunner, json, rexCommand, result } from "./helpers.ts";
 const location = { endpoint: "unix:///tmp/rex.sock", hostId: "host-1" };
 
 function whoami(overrides: Record<string, unknown> = {}) {
-	return json({ endpoint: "unix:///tmp/rex.sock", host_id: "host-1", account: "me", rex_version: "1.2.3", ...overrides });
+	return json({
+		endpoint: "unix:///tmp/rex.sock",
+		host_id: "host-1",
+		account: "me",
+		rex_version: "1.2.3",
+		api_revision: 31,
+		...overrides,
+	});
 }
 
 test("rexArgs pins the server and forbids autostart", () => {
@@ -41,6 +50,7 @@ test("discoverRex reads the local endpoint", async () => {
 	assert.equal(found.endpoint, "unix:///tmp/rex.sock");
 	assert.equal(found.hostId, "host-1");
 	assert.equal(found.version, "1.2.3");
+	assert.equal(found.apiRevision, 31);
 	assert.deepEqual(runner.calls[0].args, ["whoami", "--json"]);
 });
 
@@ -181,6 +191,68 @@ test("probeBlock distinguishes running, exited and missing", async () => {
 	assert.equal((await probeBlock(location, "session:1", "block:1", broken)).state, "unknown");
 });
 
+test("probeBlock decides by Rex exit code before the error text", async () => {
+	// Exit 3 is Rex's stable "target not found": the message is not the contract.
+	const notFound = fakeRunner(() => result({ code: 3, stderr: "Error: block target vanished" }));
+	assert.deepEqual(await probeBlock(location, "session:1", "block:1", notFound), { state: "missing" });
+
+	// Exit 4 means no server answered; that is not evidence the child exited.
+	const unavailable = fakeRunner(() => result({ code: 4, stderr: "Error: connecting to Rex server … timed out" }));
+	const probe = await probeBlock(location, "session:1", "block:1", unavailable);
+	assert.equal(probe.state, "unknown");
+	assert.match(probe.detail ?? "", /timed out/);
+
+	// CLIs that predate the codes keep working through the text fallback.
+	const textOnly = fakeRunner(() => result({ code: 1, stderr: 'block target "block:1" no such' }));
+	assert.equal((await probeBlock(location, "session:1", "block:1", textOnly)).state, "missing");
+});
+
+test("closeWindow and killSession treat exit code 3 as already done", async () => {
+	// A target that is not found is the outcome a close wants: Rex proves it gone.
+	const closing = fakeRunner(() => result({ code: 3, stderr: "Error: window target vanished" }));
+	await closeWindow(location, "session:1", "window:1", closing);
+
+	const killing = fakeRunner(() => result({ code: 3, stderr: "Error: session target vanished" }));
+	await killSession(location, "session:1", killing);
+
+	// Older CLIs are still recognised by their text.
+	const textOnly = fakeRunner(() => result({ code: 1, stderr: 'window target "window:1" not found' }));
+	await closeWindow(location, "session:1", "window:1", textOnly);
+});
+
+test("closeWindow and killSession report exit code 4 as unavailable", async () => {
+	const timedOut = () => result({ code: 4, stderr: "Error: connecting to Rex server … timed out" });
+	await assert.rejects(
+		() => closeWindow(location, "session:1", "window:1", fakeRunner(timedOut)),
+		(error: unknown) => error instanceof RexError && error.kind === "unavailable",
+	);
+	await assert.rejects(
+		() => killSession(location, "session:1", fakeRunner(timedOut)),
+		(error: unknown) => error instanceof RexError && error.kind === "unavailable",
+	);
+});
+
+test("JSON calls report exit code 4 as unavailable and never read exit 3 as an answer", async () => {
+	const unavailable = fakeRunner(() => result({ code: 4, stderr: "Error: connecting to Rex server … timed out" }));
+	for (const call of [
+		() => listSessions(location, unavailable),
+		() => listWindows(location, "session:1", unavailable),
+		() => listApps(location, unavailable),
+	]) {
+		await assert.rejects(
+			call,
+			(error: unknown) => error instanceof RexError && error.kind === "unavailable",
+		);
+	}
+
+	// A missing target is not an empty list either: it must not read as "no windows".
+	const notFound = fakeRunner(() => result({ code: 3, stderr: "Error: session target vanished" }));
+	await assert.rejects(
+		() => listWindows(location, "session:1", notFound),
+		(error: unknown) => error instanceof RexError && error.kind !== "unavailable",
+	);
+});
+
 test("the adapter exposes no block-inspection query for the parent window", () => {
 	// Only `/back` needed to know which window a block lived in; nothing reads
 	// the parent tab any more, so the query is gone rather than unused.
@@ -215,6 +287,18 @@ test("listSessions and listApps tolerate extra fields", async () => {
 		}),
 	);
 	assert.deepEqual(await listApps(location, apps), [{ clientId: "client:1", label: "MacBook" }]);
+});
+
+test("listApps skips a client whose connection is lost", async () => {
+	const runner = fakeRunner(() =>
+		json({
+			clients: [
+				{ client_id: "client:live", connection_state: "connected", info: { kind: "app", label: "Live" } },
+				{ client_id: "client:dead", connection_state: "lost", info: { kind: "app", label: "Dead" } },
+			],
+		}),
+	);
+	assert.deepEqual(await listApps(location, runner), [{ clientId: "client:live", label: "Live" }]);
 });
 
 test("listSessions reads a null list as empty and refuses a malformed one", async () => {

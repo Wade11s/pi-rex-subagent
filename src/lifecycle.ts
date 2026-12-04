@@ -832,7 +832,10 @@ export async function pruneRuns(deps: Deps = {}): Promise<PruneResult> {
 export interface DoctorReport {
 	endpoint: string;
 	hostId: string;
+	/** `version` predates these fields and keeps its meaning for automation. */
 	version?: string;
+	rexVersion?: string;
+	apiRevision?: number;
 	sessions: number;
 	runs: number;
 	apps: string[];
@@ -850,6 +853,8 @@ export async function doctor(deps: Deps = {}): Promise<DoctorReport> {
 		endpoint: location.endpoint,
 		hostId: location.hostId,
 		version: location.version,
+		rexVersion: location.version,
+		apiRevision: location.apiRevision,
 		sessions: sessions.length,
 		runs: listRecords(env).length,
 		apps: apps.map((app) => app.label),
