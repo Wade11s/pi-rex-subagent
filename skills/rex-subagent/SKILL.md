@@ -298,12 +298,6 @@ confirmed, retry the preserved run records and snapshots — never delete the ru
 directory manually. CLI stop and prune remain management operations, not
 accounting-aware removal workflows.
 
-## Return to the parent
-
-Inside a subagent's TUI, `/back` selects the tab that spawned it. It does not
-stop or close anything, and it fails with a message when the parent was not in a
-Rex tab or when several Rex apps are connected.
-
 ## Pi tools and the CLI
 
 Tools are the normal parent workflow, including inspection: spawn, list,
@@ -344,7 +338,8 @@ it does not own parent accounting:
 - Report which handle produced a result. Do not present a subagent's output as
   your own verification.
 - Use `rex-subagent open <handle>` only when the user asks to see the tab; it
-  changes which session the Rex app shows.
+  changes which session the Rex app shows. Inside a child there is no `/back`:
+  a run cannot select the parent's tab.
 - Always address runs by handle. `rex-subagent` resolves the session, window and
   block ids from `metadata.json`; never run `rex window close` or `rex kill` in a
   shell loop, and never pass an empty or guessed session id — an empty id
