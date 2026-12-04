@@ -174,7 +174,7 @@ test("cli end to end: spawn, wait, logs, send, stop over a fake Rex server", asy
 	}
 });
 
-test("cli reports a restarted server as gone and refuses to send into it", async () => {
+test("cli reports a restarted server as gone, refuses messages, and manages the restored tab", async () => {
 	const fixture = setup();
 	try {
 		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "first task"))).stdout);
@@ -210,6 +210,25 @@ test("cli reports a restarted server as gone and refuses to send into it", async
 		assert.equal(sent.code, 1, "a restarted run must never accept a message");
 		assert.match(sent.stderr, /is gone/);
 		assert.deepEqual(inboxIndexes(runDir(spawned.handle, fixture.env).dir), inboxBefore);
+
+		// open reports the restart instead of presenting the restored shell tab.
+		const opened = await cli(fixture.env, ["open", spawned.handle, "--json"]);
+		assert.equal(opened.code, 1);
+		assert.match(opened.stderr, /restarted/);
+
+		// prune keeps the record because the restored window still exists.
+		const pruned = await cli(fixture.env, ["prune", "--json"]);
+		assert.equal(pruned.code, 0, pruned.stderr);
+		assert.deepEqual(JSON.parse(pruned.stdout), { removed: [], kept: 1 });
+		assert.equal(existsSync(runDir(spawned.handle, fixture.env).dir), true);
+
+		// stop closes the restored tab and confirms the stop before removal.
+		const stopped = await cli(fixture.env, ["stop", spawned.handle, "--remove", "--json"]);
+		assert.equal(stopped.code, 0, stopped.stderr);
+		const [stopResult] = JSON.parse(stopped.stdout);
+		assert.equal(stopResult.stopped, true);
+		assert.equal(stopResult.removed, true);
+		assert.equal(existsSync(runDir(spawned.handle, fixture.env).dir), false);
 	} finally {
 		// Removing the run directories makes the fake children exit on their own.
 		fixture.cleanup();
