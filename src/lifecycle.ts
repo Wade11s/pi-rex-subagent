@@ -651,7 +651,13 @@ export async function sendMessage(
 	if (record.state === "stopped") throw new LifecycleError(`run ${handle} is stopped; spawn a new run instead`);
 	if (record.state === "exited") throw new LifecycleError(`run ${handle} already exited; spawn a new run instead`);
 
-	const current = record.rex.sessionId ? await describeRun(handle, deps).catch(() => undefined) : undefined;
+	// A send is a mutating caller: the cached read path could still answer with a
+	// success from before a restart, the restored tab's shell would probe as
+	// running, and the message would land in an inbox nothing drains. Classify
+	// the run from an uncached validation, exactly as the accounting stop does.
+	const current = record.rex.sessionId
+		? await describeRun(handle, deps, { uncached: true }).catch(() => undefined)
+		: undefined;
 	if (current && ["exited", "gone", "stopped", "failed", "stopping"].includes(current.state)) {
 		throw new LifecycleError(
 			`run ${handle} is ${current.state} (${current.detail ?? "nothing would consume the message"}); spawn a new run instead`,

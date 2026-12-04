@@ -1271,6 +1271,39 @@ test("sendMessage refuses a restarted run and queues nothing", async () => {
 	}
 });
 
+test("sendMessage never trusts a warm validation cache to prove a restarted run is alive", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		let instance: string | undefined = PINNED_INSTANCE;
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json({ ...WHOAMI, instance_id: instance });
+			// The restored tab still exists, so only the instance check can tell.
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		// Warm the read-path validation cache with a success from before the restart.
+		const warm = await describeRun("abc123", { runner, env: temp.env });
+		assert.equal(warm.state, "busy");
+		assert.equal(warm.processState, "running");
+
+		// The server restarted inside the cache TTL: the cached pass predates the
+		// new instance, while the restored tab's live shell answers the probe.
+		instance = "instance:2";
+		await assert.rejects(() => sendMessage("abc123", "into the void", {}, { runner, env: temp.env }), /is gone/);
+		assert.deepEqual(
+			inboxIndexes(runDir("abc123", temp.env).dir),
+			[],
+			"nothing may be queued into an inbox nothing drains",
+		);
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("sendMessage marks a message unconfirmed when Rex cannot be probed", async () => {
 	const temp = tempEnv();
 	try {
