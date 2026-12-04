@@ -102,6 +102,19 @@ test("validateRex reports a restarted server distinctly from a replaced one", as
 	});
 });
 
+test("validateRex tolerates a restart only for the mutating stop path", async () => {
+	const pinned = { ...location, instanceId: "instance:1" };
+	const restarted = fakeRunner(() => whoami({ instance_id: "instance:2" }));
+	assert.deepEqual(await validateRex(pinned, restarted, { tolerateRestart: true }), pinned);
+	// Tolerating the instance change never tolerates a changed server.
+	const replaced = fakeRunner(() => whoami({ host_id: "host-2", instance_id: "instance:2" }));
+	await assert.rejects(() => validateRex(pinned, replaced, { tolerateRestart: true }), (error: unknown) => {
+		assert.ok(error instanceof RexError);
+		assert.equal(error.kind, "stale");
+		return true;
+	});
+});
+
 test("validateRex keeps an unpinned run working against a new instance", async () => {
 	// An older record, or a server that never reported an instance: no pin, no restart.
 	const runner = fakeRunner(() => whoami({ instance_id: "instance:2" }));

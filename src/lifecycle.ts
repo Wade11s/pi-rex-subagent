@@ -14,9 +14,11 @@ import {
 	DEFAULT_TIMEOUT_MS,
 	type CommandRunner,
 	type ProbeResult,
+	type ProbeState,
 	type ProgramStatusRecord,
 	type RexFailureKind,
 	type RexLocation,
+	type ValidateRexOptions,
 } from "./rex.ts";
 import { watchRexEvents, type RexBlockEvent, type RexEventSubscription, type WatchRexEvents } from "./rex-events.ts";
 import { runDir as runDirectory } from "./run-dir.ts";
@@ -62,6 +64,8 @@ export interface RunView {
 	agentState?: SupervisorState;
 	/** What the OS-level process is doing. */
 	processState: ProcessState;
+	/** The raw probe outcome when this view ran a probe; not part of the canonical result. */
+	probeState?: ProbeState;
 	/** Real OS exit code, from the Rex probe; null while the process lives. */
 	processExitCode: number | null;
 	turn: number;
@@ -106,11 +110,15 @@ function view(record: RunRecord, observation: RunObservation, status?: RunStatus
 }
 
 /** Trust only the pinned server the run was launched on. */
-export async function pinnedLocation(record: RunRecord, deps: Deps = {}): Promise<RexLocation> {
+export async function pinnedLocation(
+	record: RunRecord,
+	deps: Deps = {},
+	options: ValidateRexOptions = {},
+): Promise<RexLocation> {
 	const runner = deps.runner ?? defaultRunner;
 	const { endpoint, hostId, instanceId } = record.rex;
 	try {
-		return await validateRex({ endpoint, hostId, instanceId }, runner);
+		return await validateRex({ endpoint, hostId, instanceId }, runner, options);
 	} catch (error) {
 		throw new LifecycleError(
 			error instanceof Error ? error.message : String(error),
@@ -129,7 +137,10 @@ const locationCache = new WeakMap<CommandRunner, Map<string, { location: Promise
 
 async function pinnedLocationCached(record: RunRecord, deps: Deps = {}): Promise<RexLocation> {
 	const runner = deps.runner ?? defaultRunner;
-	const key = `${record.rex.endpoint}|${record.rex.hostId}`;
+	// A validation answers only for the server instance the record pinned. A run
+	// spawned after a restart shares endpoint and host with an older run but not
+	// its instance, so those must never share a cached pass.
+	const key = JSON.stringify([record.rex.endpoint, record.rex.hostId, record.rex.instanceId ?? null]);
 	let cache = locationCache.get(runner);
 	if (!cache) {
 		cache = new Map();
@@ -152,7 +163,7 @@ async function pinnedLocationCached(record: RunRecord, deps: Deps = {}): Promise
 export async function describeRun(
 	handle: string,
 	deps: Deps = {},
-	options: { probe?: boolean } = {},
+	options: { probe?: boolean; uncached?: boolean } = {},
 ): Promise<RunView> {
 	const env = deps.env ?? process.env;
 	const record = readRecord(handle, env);
@@ -170,7 +181,12 @@ export async function describeRun(
 
 	let probe: ProbeResult;
 	try {
-		const location = await pinnedLocationCached(record, deps);
+		// A mutating caller (the accounting-aware stop) must not classify a run
+		// from a cached success: after a restart that success predates the new
+		// instance and would make the dead child look live.
+		const location = options.uncached
+			? await pinnedLocation(record, deps)
+			: await pinnedLocationCached(record, deps);
 		probe = await probeBlock(location, record.rex.sessionId, record.rex.blockId, deps.runner ?? defaultRunner);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
@@ -179,7 +195,9 @@ export async function describeRun(
 		const restarted = error instanceof LifecycleError && error.kind === "restarted";
 		probe = restarted ? { state: "restarted", detail: message } : { state: "unknown", detail: message };
 	}
-	return view(record, observeRun(record, status, probe), status, probe.detail);
+	const result = view(record, observeRun(record, status, probe), status, probe.detail);
+	result.probeState = probe.state;
+	return result;
 }
 
 /** Run an async map with bounded concurrency, preserving input order. */
@@ -695,7 +713,9 @@ export async function stopRun(
 	if (record.rex.sessionId) {
 		const runner = deps.runner ?? defaultRunner;
 		try {
-			const location = await pinnedLocation(record, deps);
+			// A restart keeps the pinned endpoint and host, so the restored tab is
+			// still addressable by the run's ids. Only a changed server is refused.
+			const location = await pinnedLocation(record, deps, { tolerateRestart: true });
 			try {
 				const windows = await listWindows(location, record.rex.sessionId, runner);
 				// Do not take the whole batch session down when siblings still run.
@@ -798,7 +818,10 @@ export async function pruneRuns(deps: Deps = {}): Promise<PruneResult> {
 		}
 		const current = await describeRun(entry.record.handle, deps).catch(() => undefined);
 		const state = current?.state ?? "unknown";
-		if (state === "gone" || state === "stopped") {
+		// A `gone` display state covers both a vanished window and a restarted
+		// server whose restored tab still exists. Only the former is prunable.
+		const vanished = state === "stopped" || (state === "gone" && current?.probeState === "missing");
+		if (vanished) {
 			removed.push(entry.record.handle);
 			removeRun(entry.record.handle, env);
 		} else kept += 1;

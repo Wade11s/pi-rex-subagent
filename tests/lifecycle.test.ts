@@ -659,6 +659,43 @@ test("describeRun reports a restarted server as gone without probing the block",
 	}
 });
 
+test("a warm validation cache never serves a new instance's pass to an older pinned run", async () => {
+	const temp = tempEnv();
+	try {
+		// Two pinned records on the same endpoint and host but different instances.
+		const fresh = baseRecord({ handle: "new222", createdAt: "2026-01-01T00:00:00.000Z" });
+		fresh.rex = { ...fresh.rex, instanceId: "instance:2" };
+		const old = baseRecord({ handle: "old111", createdAt: "2026-01-01T00:00:01.000Z" });
+		old.rex = { ...old.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(fresh, temp.env);
+		writeRecord(old, temp.env);
+		runDir("new222", temp.env).writeStatus({ state: "busy", turn: 2 });
+		runDir("old111", temp.env).writeStatus({ state: "busy", turn: 2 });
+		let whoamiCalls = 0;
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") {
+				whoamiCalls += 1;
+				return json(RESTARTED_WHOAMI);
+			}
+			// The restored tab still exists, so only the instance check can tell.
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+
+		// Warm the cache with the new instance's successful validation.
+		const freshView = await describeRun("new222", { runner, env: temp.env });
+		assert.equal(freshView.processState, "running");
+		assert.equal(whoamiCalls, 1);
+
+		const oldView = await describeRun("old111", { runner, env: temp.env });
+		assert.equal(oldView.state, "gone", "the old pinned instance must not consume the new instance's pass");
+		assert.match(oldView.detail ?? "", /restarted/i);
+		assert.equal(whoamiCalls, 2, "a different pinned instance must validate instead of reusing the cached pass");
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("an unpinned record keeps probing normally against a restarted server", async () => {
 	const temp = tempEnv();
 	try {
@@ -1495,6 +1532,116 @@ test("stopRun clears a previous stopError once the retry succeeds", async () => 
 	}
 });
 
+test("stopRun closes a restarted run's restored window and confirms stopped", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({
+					windows: [
+						{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] },
+						{ window_id: "window:2", layers: [{ blocks: [{ block_id: "block:2" }] }] },
+					],
+				});
+			}
+			return result({ code: 0 });
+		});
+		const stopped = await stopRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(stopped.stopped, true);
+		assert.equal(stopped.removed, false);
+		const commands = runner.calls.map((call) => rexCommand(call.args));
+		assert.ok(
+			commands.some((cmd) => cmd[0] === "window" && cmd[1] === "close"),
+			"the restored window is closed by its pinned id",
+		);
+		assert.ok(!commands.some((cmd) => cmd[0] === "kill"), "a shared session must not be killed");
+		assert.equal(readRecord("abc123", temp.env)?.state, "stopped");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("stopRun kills a restarted session that only holds this agent", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			return result({ code: 0 });
+		});
+		const stopped = await stopRun("abc123", { remove: true }, { runner, env: temp.env });
+		assert.equal(stopped.stopped, true);
+		assert.equal(stopped.removed, true);
+		const commands = runner.calls.map((call) => rexCommand(call.args));
+		assert.ok(commands.some((cmd) => cmd[0] === "kill"));
+		assert.equal(existsSync(runDirFor("abc123", temp.env)), false);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("stopRun keeps a restarted record and its stopError when the close is unconfirmed", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			if (cmd[0] === "kill") return result({ code: 1, stderr: "server is down" });
+			// The confirming probe still sees the restored terminal's process.
+			if (cmd[0] === "block") return json({ last_exit: null, child: { pid: 5 } });
+			return result({ code: 0 });
+		});
+		const stopped = await stopRun("abc123", { remove: true }, { runner, env: temp.env });
+		assert.equal(stopped.stopped, false);
+		assert.equal(stopped.removed, false, "an unconfirmed stop must keep the record");
+		assert.match(stopped.detail ?? "", /server is down/);
+		const kept = readRecord("abc123", temp.env);
+		assert.equal(kept?.state, "running");
+		assert.match(kept?.stopError ?? "", /server is down/);
+		assert.equal(existsSync(runDirFor("abc123", temp.env)), true);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("openRun reports a server restart instead of showing the restored tab", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return result({ code: 0 });
+		});
+		await assert.rejects(() => openRun("abc123", {}, { runner, env: temp.env }), /restarted/i);
+		assert.ok(
+			!runner.calls.map((call) => rexCommand(call.args)).some((cmd) => cmd.includes("session.select")),
+			"a restored shell tab must never be presented as the run",
+		);
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("openRun refuses to guess between several Rex apps", async () => {
 	const temp = tempEnv();
 	try {
@@ -1546,6 +1693,36 @@ test("pruneRuns removes only vanished resources", async () => {
 		assert.deepEqual(pruned.removed, ["gone01"]);
 		assert.equal(pruned.kept, 1);
 		assert.equal(existsSync(runDirFor("live01", temp.env)), true);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("pruneRuns keeps a restarted run's restored window but removes a vanished one", async () => {
+	const temp = tempEnv();
+	try {
+		// Restarted: the pinned instance changed, but Rex restored the tab.
+		const restarted = baseRecord({ handle: "restart1", createdAt: "2026-01-01T00:00:00.000Z" });
+		restarted.rex = { ...restarted.rex, instanceId: PINNED_INSTANCE };
+		// Vanished: unpinned, so it still probes, and its block is gone.
+		const vanished = baseRecord({ handle: "vanish1", createdAt: "2026-01-01T00:00:01.000Z" });
+		vanished.rex = { ...vanished.rex, blockId: "block:gone" };
+		writeRecord(restarted, temp.env);
+		writeRecord(vanished, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "block") {
+				const block = cmd[cmd.indexOf("-b") + 1];
+				if (block === "block:gone") return result({ code: 1, stderr: `block target "${block}" not found` });
+			}
+			return json({ last_exit: null, child: { pid: 1 } });
+		});
+		const pruned = await pruneRuns({ runner, env: temp.env });
+		assert.deepEqual(pruned.removed, ["vanish1"]);
+		assert.equal(pruned.kept, 1);
+		assert.equal(existsSync(runDirFor("restart1", temp.env)), true, "a restored tab still exists in Rex");
+		assert.equal(existsSync(runDirFor("vanish1", temp.env)), false);
 	} finally {
 		temp.cleanup();
 	}

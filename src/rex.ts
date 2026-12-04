@@ -217,9 +217,19 @@ export async function discoverRex(
 }
 
 /** Verify a pinned location still exists before acting on stored resources. */
+export interface ValidateRexOptions {
+	/**
+	 * Stop must still close a tab that Rex restored after a restart. It accepts
+	 * the same endpoint and host with a different instance, while a changed
+	 * endpoint or host stays stale exactly as for every other caller.
+	 */
+	tolerateRestart?: boolean;
+}
+
 export async function validateRex(
 	location: RexLocation,
 	runner: CommandRunner = defaultRunner,
+	options: ValidateRexOptions = {},
 ): Promise<RexLocation> {
 	const parsed = asRecord(await rexJson(location, ["whoami", "--json"], runner, "whoami"));
 	const endpoint = stringField(parsed, "endpoint");
@@ -231,7 +241,7 @@ export async function validateRex(
 	// A restart restores the same endpoint and host with a new instance. Only a
 	// run that pinned an instance can tell; a missing instance keeps today's rule.
 	const instanceId = stringField(parsed, "instance_id");
-	if (location.instanceId && instanceId && instanceId !== location.instanceId) {
+	if (location.instanceId && instanceId && instanceId !== location.instanceId && !options.tolerateRestart) {
 		throw new RexError(
 			"restarted",
 			`Rex server restarted since this run launched (instance ${instanceId}, run pinned ${location.instanceId}); the child process ended with the old server`,
