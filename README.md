@@ -57,6 +57,10 @@ Install the pi-rex-subagent extension for me:
 Remote Rex servers are refused on purpose: a subagent must not land on another
 machine by accident.
 
+Rex Server 1.0.1 (API revision 31) is the verified baseline. Older servers work
+the same; they simply do not report a server instance, so runs launched by them
+are never classified as restarted.
+
 ## Install
 
 ```sh
@@ -453,6 +457,12 @@ Nothing is written to the terminal from the extension, so the TUI is untouched.
   inside it fails unless `--allow-nested` is passed.
 - **The agent's TUI is not attached.** It runs in its own tab; `open` asks a
   connected Rex app to show that tab.
+- **A Rex server restart ends every run it hosted.** Each record pins the server
+  instance that launched it. A restart restores the same sessions and tabs with
+  the same ids, but the child ended with the old server — so the run reads
+  `gone`, with a detail saying the server restarted. A restored tab is not the
+  run: `wait` resolves `gone` at once (exit code 1), `send` refuses, and nothing
+  is ever queued into an inbox that nothing drains.
 - **Interrupt ≠ steer.** To stop work entirely use `stop` (the child aborts), or
   press ctrl+c in the Rex tab.
 - **The first turn waits ~0.5 s** so the TUI has initialized before the run
@@ -502,7 +512,11 @@ npm run test:live # opt-in: real Rex server, real Pi TUI turns (costs API calls)
 - A `stop` that cannot be confirmed keeps the record with a `stopError` so it
   can be retried; the CLI exits 1 in that case.
 - Nothing restarts a dead run: `exited`, `gone`, `stopped` and `failed` are
-  terminal. Spawn a new run instead.
+  terminal. Spawn a new run instead. That includes a server restart: the
+  restored tab stays open until `stop` or you close it, and the widget keeps
+  showing the child's last local state until a probing command runs.
+- A run whose server restarted stays `gone` even if a Rex trust rule brings a
+  process back into its restored tab: nothing in this package reattaches to it.
 - Runs that share a `group` are tabs of one Rex session within one Pi process:
   `rex_spawn` calls issued together share it, but two `rex-subagent spawn`
   processes started at the same moment with the same `--group` still each create
