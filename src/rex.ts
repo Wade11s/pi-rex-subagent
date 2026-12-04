@@ -121,7 +121,7 @@ function serverUnavailable(result: CommandRunResult): boolean {
 
 /** Classify a failed Rex call so callers act on the kind, never on the message. */
 function rexFailure(description: string, result: CommandRunResult): RexError {
-	const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
+	const detail = result.stderr.trim() || result.stdout.trim() || (result.timedOut ? "timed out" : `exit ${result.code}`);
 	const kind: RexFailureKind = serverUnavailable(result) ? "unavailable" : "failed";
 	return new RexError(kind, `rex ${description} failed: ${detail}`, result.code);
 }
