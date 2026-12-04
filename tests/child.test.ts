@@ -6,7 +6,7 @@ import childExtension, { planDelivery } from "../src/child.ts";
 import { inboxDir, inboxPath, queueMessage } from "../src/inbox.ts";
 import { accountingOwnerPath, writeRecord, type RunRecord } from "../src/record.ts";
 import { runDirFrom, type RunDirectory } from "../src/run-dir.ts";
-import { required, tempEnv, writeExecutable } from "./helpers.ts";
+import { required, tempEnv } from "./helpers.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 type CommandHandler = (args: string, ctx: unknown) => Promise<void> | void;
@@ -110,7 +110,6 @@ function record(overrides: Partial<RunRecord> = {}): RunRecord {
 		prompt: "",
 		launchArgs: [],
 		parentSessionId: "parent-1",
-		parentRex: { sessionId: "session:parent", windowId: "window:parent", blockId: "block:parent" },
 		rex: {
 			endpoint: "unix:///tmp/rex.sock",
 			hostId: "host-1",
@@ -128,7 +127,6 @@ function record(overrides: Partial<RunRecord> = {}): RunRecord {
 interface Harness {
 	run: RunDirectory;
 	env: NodeJS.ProcessEnv;
-	calls: () => string[][];
 }
 
 function withRunDir<T>(
@@ -138,39 +136,16 @@ function withRunDir<T>(
 	const temp = tempEnv();
 	const run = runDirFrom(join(temp.dir, "run"));
 	mkdirSync(run.dir, { recursive: true });
-	const logPath = join(temp.dir, "rex.log");
-	const fakeRex = writeExecutable(
-		join(temp.dir, "bin", "rex"),
-		[
-			"#!/bin/sh",
-			`line=$(printf '%s\\t' "$@")`,
-			`printf '%s\\n' "$line" >> ${JSON.stringify(logPath)}`,
-			'case "$*" in',
-			`  *"client ls"*) printf '%s\\n' '{"clients":[{"client_id":"client:app","info":{"kind":"app","label":"Mac"}}]}' ;;`,
-			"esac",
-			"exit 0",
-			"",
-		].join("\n"),
-	);
 	writeRecord(options.record ?? record(), temp.env);
 	const saved = {
 		runDir: process.env.REX_SUBAGENT_RUN_DIR,
 		handle: process.env.PI_REX_SUBAGENT_HANDLE,
 		agent: process.env.PI_CODING_AGENT_DIR,
-		rex: process.env.REX_SUBAGENT_REX,
 	};
 	process.env.REX_SUBAGENT_RUN_DIR = run.dir;
 	process.env.PI_REX_SUBAGENT_HANDLE = HANDLE;
 	process.env.PI_CODING_AGENT_DIR = temp.env.PI_CODING_AGENT_DIR;
-	process.env.REX_SUBAGENT_REX = fakeRex;
-	const calls = (): string[][] => {
-		if (!existsSync(logPath)) return [];
-		return readFileSync(logPath, "utf8")
-			.split("\n")
-			.filter((line) => line.length > 0)
-			.map((line) => line.split("\t").filter(Boolean));
-	};
-	return fn({ run, env: temp.env, calls }).finally(() => {
+	return fn({ run, env: temp.env }).finally(() => {
 		const restore = (key: string, value: string | undefined): void => {
 			if (value === undefined) delete process.env[key];
 			else process.env[key] = value;
@@ -178,7 +153,6 @@ function withRunDir<T>(
 		restore("REX_SUBAGENT_RUN_DIR", saved.runDir);
 		restore("PI_REX_SUBAGENT_HANDLE", saved.handle);
 		restore("PI_CODING_AGENT_DIR", saved.agent);
-		restore("REX_SUBAGENT_REX", saved.rex);
 		temp.cleanup();
 	});
 }
@@ -425,40 +399,12 @@ test("a failed interrupt delivery stays busy and retries without an intermediate
 	});
 });
 
-test("/back selects the parent tab in the connected Rex app", async () => {
-	await withRunDir(async ({ calls }) => {
+test("the child registers no back command", async () => {
+	await withRunDir(async () => {
 		const { pi, commands } = fakePi();
 		install(pi);
-		const ctx = fakeContext(true);
-		await commands.get("back")?.("", ctx);
-		assert.deepEqual(ctx.notices, [{ message: "returned to the parent tab", level: "info" }]);
-		const selection = calls().find((args) => args.includes("session.select"));
-		assert.ok(selection, `expected a session.select call, got ${JSON.stringify(calls())}`);
-		assert.deepEqual(selection.slice(selection.indexOf("do")), [
-			"do",
-			"session.select",
-			"session_id=session:parent",
-			"window_id=window:parent",
-		]);
-		assert.ok(selection.includes("client:app"));
-		assert.ok(selection.includes("unix:///tmp/rex.sock"));
+		assert.equal(commands.has("back"), false, "the child TUI must offer no navigation back to the parent tab");
 	});
-});
-
-test("/back explains when the subagent has no parent tab", async () => {
-	await withRunDir(
-		async ({ calls }) => {
-			const { pi, commands } = fakePi();
-			install(pi);
-			const ctx = fakeContext(true);
-			await commands.get("back")?.("", ctx);
-			assert.equal(ctx.notices.length, 1);
-			assert.match(ctx.notices[0].message, /no parent tab/);
-			assert.equal(ctx.notices[0].level, "warning");
-			assert.deepEqual(calls(), []);
-		},
-		{ record: record({ parentRex: undefined }) },
-	);
 });
 
 test("the child does not expose idle when its usage snapshot cannot be published", async () => {
