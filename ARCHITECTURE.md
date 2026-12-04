@@ -131,11 +131,14 @@ refused as `stale`. If the restart restored nothing, the ordinary `missing` and
 confirm-by-probe rules apply. An unconfirmed stop keeps the record and its
 `stopError`, exactly as for a live run.
 
-`prune` deletes a record only when its Rex window is gone. A restarted run
-keeps its record because the restored window still exists; only a probe that
-reports `missing` (or a confirmed `stopped` record) permits removal. The
-canonical result contracts do not change: a restart still surfaces as `gone`
-with its detail.
+`prune` deletes a record only when its Rex window is gone. For a restarted run
+the restart verdict says nothing about the block — Rex restores tabs under the
+same ids — so `prune` probes the block the record pins: while Rex still holds
+that block the restored window exists and the record is kept, and once Rex
+reports it missing (exit code 3) the record is pruned. An undetermined probe
+fails closed and keeps the record, and a confirmed `stopped` record is
+removable as before. The canonical result contracts do not change: a restart
+still surfaces as `gone` with its detail.
 
 On failure:
 

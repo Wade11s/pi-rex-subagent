@@ -804,6 +804,22 @@ export interface PruneResult {
 /** A starting record without resources is only prunable after this grace. */
 const STARTING_GRACE_MS = 5 * 60_000;
 
+/**
+ * Whether the record's own terminal is gone, asked of the server the record
+ * pins. Only Rex reporting that block missing (exit code 3) proves it: the
+ * block call needs no instance validation, no re-pin and no reattachment, and
+ * an undetermined probe must fail closed.
+ */
+async function pinnedBlockGone(record: RunRecord, deps: Deps): Promise<boolean> {
+	const probe = await probeBlock(
+		{ endpoint: record.rex.endpoint, hostId: record.rex.hostId },
+		record.rex.sessionId,
+		record.rex.blockId,
+		deps.runner ?? defaultRunner,
+	);
+	return probe.state === "missing";
+}
+
 /** Remove records whose Rex window is already gone. Never removes a live run. */
 export async function pruneRuns(deps: Deps = {}): Promise<PruneResult> {
 	const env = deps.env ?? process.env;
@@ -825,9 +841,17 @@ export async function pruneRuns(deps: Deps = {}): Promise<PruneResult> {
 		}
 		const current = await describeRun(entry.record.handle, deps).catch(() => undefined);
 		const state = current?.state ?? "unknown";
-		// A `gone` display state covers both a vanished window and a restarted
-		// server whose restored tab still exists. Only the former is prunable.
-		const vanished = state === "stopped" || (state === "gone" && current?.probeState === "missing");
+		// A `gone` view has two causes and only one of them is prunable. `missing`
+		// is the probe that ran after a successful validation, so the block itself
+		// is gone. `restarted` is a verdict about the pinned server instance, not
+		// about the block: Rex restores tabs under the same ids, so the restored
+		// window may still exist. Ask Rex about the pinned block and remove the
+		// record only when it reports that block missing; an undetermined probe
+		// keeps the record.
+		const blockGone =
+			current?.probeState === "missing" ||
+			(current?.probeState === "restarted" && (await pinnedBlockGone(entry.record, deps)));
+		const vanished = state === "stopped" || (state === "gone" && blockGone);
 		if (vanished) {
 			removed.push(entry.record.handle);
 			removeRun(entry.record.handle, env);

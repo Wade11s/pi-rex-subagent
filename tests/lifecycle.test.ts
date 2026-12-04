@@ -1827,7 +1827,6 @@ test("pruneRuns removes only vanished resources", async () => {
 test("pruneRuns keeps a restarted run's restored window but removes a vanished one", async () => {
 	const temp = tempEnv();
 	try {
-		// Restarted: the pinned instance changed, but Rex restored the tab.
 		const restarted = baseRecord({ handle: "restart1", createdAt: "2026-01-01T00:00:00.000Z" });
 		restarted.rex = { ...restarted.rex, instanceId: PINNED_INSTANCE };
 		// Vanished: unpinned, so it still probes, and its block is gone.
@@ -1835,11 +1834,13 @@ test("pruneRuns keeps a restarted run's restored window but removes a vanished o
 		vanished.rex = { ...vanished.rex, blockId: "block:gone" };
 		writeRecord(restarted, temp.env);
 		writeRecord(vanished, temp.env);
+		const probed: string[] = [];
 		const runner = fakeRunner((_command, args) => {
 			const cmd = rexCommand(args);
 			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
 			if (cmd[0] === "block") {
-				const block = cmd[cmd.indexOf("-b") + 1];
+				const block = cmd[cmd.indexOf("-b") + 1] as string;
+				probed.push(block);
 				if (block === "block:gone") return result({ code: 1, stderr: `block target "${block}" not found` });
 			}
 			return json({ last_exit: null, child: { pid: 1 } });
@@ -1849,6 +1850,55 @@ test("pruneRuns keeps a restarted run's restored window but removes a vanished o
 		assert.equal(pruned.kept, 1);
 		assert.equal(existsSync(runDirFor("restart1", temp.env)), true, "a restored tab still exists in Rex");
 		assert.equal(existsSync(runDirFor("vanish1", temp.env)), false);
+		assert.ok(probed.includes("block:1"), "the restarted run's pinned block is what decides its record");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("pruneRuns removes a restarted run whose restored tab was closed", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord({ handle: "restart1" });
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const probed: string[] = [];
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "block") {
+				probed.push(cmd[cmd.indexOf("-b") + 1] as string);
+				// Exit code 3 with a reworded message: the restored tab is gone.
+				return result({ code: 3, stderr: "Error: request dropped" });
+			}
+			return result({ code: 1, stderr: "unexpected" });
+		});
+		const pruned = await pruneRuns({ runner, env: temp.env });
+		assert.deepEqual(pruned.removed, ["restart1"]);
+		assert.equal(pruned.kept, 0);
+		assert.equal(existsSync(runDirFor("restart1", temp.env)), false);
+		assert.deepEqual(probed, ["block:1"], "Rex proved the pinned block gone, so the record is prunable");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("pruneRuns keeps a restarted run when the block probe is undetermined", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord({ handle: "restart1" });
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			// Rex reaches no server for the block: undetermined, so keep the record.
+			return result({ code: 4, stderr: "Error: connecting to Rex server … timed out" });
+		});
+		const pruned = await pruneRuns({ runner, env: temp.env });
+		assert.deepEqual(pruned.removed, []);
+		assert.equal(pruned.kept, 1);
+		assert.equal(existsSync(runDirFor("restart1", temp.env)), true);
 	} finally {
 		temp.cleanup();
 	}

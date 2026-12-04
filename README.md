@@ -450,8 +450,8 @@ Nothing is written to the terminal from the extension, so the TUI is untouched.
   `gone`, with a detail saying the server restarted. A restored tab is not the
   run: `wait` resolves `gone` at once (exit code 1), `send` refuses, and nothing
   is ever queued into an inbox that nothing drains. `stop` still closes the
-  restored tab and confirms `stopped`, while `prune` keeps the record because
-  that tab still exists.
+  restored tab and confirms `stopped`, while `prune` keeps the record until Rex
+  reports that tab's block gone and prunes it then.
 - **A child cannot navigate to the parent.** The child TUI has no `/back`, and
   runs record no parent tab location; `rex-subagent open <handle>` is the way to
   show a run's tab.
