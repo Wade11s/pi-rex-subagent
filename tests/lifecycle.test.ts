@@ -283,6 +283,10 @@ test("spawnRun creates a session, stages metadata and queues the prompt", async 
 		assert.match(script, /export REX_SUBAGENT_REX='/);
 		assert.match(script, /export PI_REX_SUBAGENT_HANDLE='[0-9a-f]{6}'/);
 		assert.match(script, /unset REX_SESSION REX_BLOCK REX_CLIENT/);
+		// Pi reports a Program Resume command only when Rex's token is set, so the
+		// child must never see it: Rex must not save the child Pi across a restart.
+		assert.match(script, /^unset .*\bOSC7577_TOKEN\b/m);
+		assert.match(script, /^exec /m, "Pi stays the terminal's direct child");
 		assert.match(script, /exec '.*\/pi' '-e' '.*\/src\/child\.ts' '--session-dir' .*'--model' 'grok'/);
 		assert.ok(!script.includes("'--mode'"));
 		assert.ok(!script.includes("'-p'"));
