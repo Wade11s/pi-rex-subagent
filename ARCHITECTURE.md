@@ -123,6 +123,20 @@ may delete the run directory — **only after** Rex confirmed the close, or a
 follow-up probe proved the block no longer exists (a client-side timeout may
 still have executed server-side).
 
+A server restart does not make the restored tab unstoppable. The stop validates
+the pinned endpoint and host uncached and accepts the same endpoint and host
+with a different server instance, because the tab Rex restored under the run's
+ids is exactly what `stop` must close; a changed endpoint or host is still
+refused as `stale`. If the restart restored nothing, the ordinary `missing` and
+confirm-by-probe rules apply. An unconfirmed stop keeps the record and its
+`stopError`, exactly as for a live run.
+
+`prune` deletes a record only when its Rex window is gone. A restarted run
+keeps its record because the restored window still exists; only a probe that
+reports `missing` (or a confirmed `stopped` record) permits removal. The
+canonical result contracts do not change: a restart still surfaces as `gone`
+with its detail.
+
 On failure:
 
 - the record keeps its previous state, so the stop can be retried;
@@ -261,13 +275,16 @@ Within one process, concurrent `queueMessage` calls interleave the same way.
 
 Probe cost is bounded:
 
-- `whoami` validation is cached per `(endpoint, hostId)` for 10 s per runner
-  instance (failures are not cached); concurrent probes share one in-flight
-  validation;
+- `whoami` validation is cached per `(endpoint, hostId, pinned instance)` for
+  10 s per runner instance (failures are not cached); concurrent probes share
+  one in-flight validation. A cache entry never answers for a different pinned
+  server instance, so a run spawned after a restart cannot lend its successful
+  validation to an older run whose instance ended;
 - a restarted run costs no block probe: the instance check fails before any
   probe, and failures are not cached, so every later probing command re-derives
-  the same terminal verdict. A cached success can still answer for up to one
-  TTL, so a restart is noticed within 10 s of the next probing command;
+  the same terminal verdict. A cached success on a read path can still answer
+  for up to one TTL, so a restart is noticed within 10 s of the next probing
+  command;
 - probes run with a concurrency limit of 6;
 - `wait` bounds every Rex call by the remaining wall-clock budget, so one slow
   probe cannot blow past `--for`; an aborted parent wait also cancels its probe
@@ -279,7 +296,11 @@ Probe cost is bounded:
   and process timeout are inappropriate for a long-lived event stream.
 
 Mutating operations (`stop`, `open`) still validate uncached — they must not act
-against a server that changed seconds ago.
+against a server that changed seconds ago. `stop` accepts the same endpoint and
+host after a restart because it is closing the restored tab; `open` reports the
+restart instead of showing that tab. The accounting-aware stop's pre-stop
+classification also validates uncached, so a cached success from before a
+restart cannot make the dead child look live and postpone its finalization.
 
 Widgets use `probe: false`: they read only local files, which means they can
 briefly show a stale `busy`/`idle` for a process that just died. The next
