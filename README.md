@@ -51,7 +51,10 @@ Install the pi-rex-subagent extension for me:
 ## Requirements
 
 - Pi with Node 22.19 or newer
-- A running local Rex server (`rex whoami` must answer over a unix socket)
+- A running local Rex server (`rex whoami` must answer over a unix socket).
+  Verified against **Rex Server 1.0.1, API revision 31**. `rex-subagent doctor`
+  prints the version and API revision of the server it found, so you can compare
+  the two. A server that reports neither field still works and prints `-`.
 - `pi` on `PATH` (or `--pi /absolute/path`)
 
 Remote Rex servers are refused on purpose: a subagent must not land on another
