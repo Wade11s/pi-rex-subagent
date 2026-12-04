@@ -189,6 +189,34 @@ function spawnFixture(sessions: { session_id: string; label: string }[] = [], wh
 	return { env: temp.env, dir: temp.dir, runner, cleanup: temp.cleanup };
 }
 
+test("a spawn that crosses a restart pins the instance serving its new window", async () => {
+	const temp = tempEnv();
+	try {
+		writeExecutable(join(temp.dir, "bin", "pi"), "#!/bin/sh\nexit 0\n");
+		let whoamiCalls = 0;
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") {
+				whoamiCalls += 1;
+				// Discovery happens before the window exists; the server restarts
+				// while the launch is in flight, so the later read sees a new instance.
+				return json({ ...WHOAMI, instance_id: whoamiCalls === 1 ? "instance:1" : "instance:2" });
+			}
+			if (cmd[0] === "ls") return json({ sessions: [] });
+			if (cmd[0] === "new") {
+				return json({ session_id: "session:new", initial_windows: [{ window_id: "window:new", block_ids: ["block:new"] }] });
+			}
+			return result({ code: 1, stderr: `unexpected rex command ${cmd.join(" ")}` });
+		});
+		const spawned = await spawnRun({ name: "race", cwd: temp.dir, prompts: ["work"], files: [] }, { runner, env: temp.env });
+		assert.ok(whoamiCalls >= 2, "the record write re-reads the server instance");
+		const record = readRecord(spawned.handle, temp.env);
+		assert.equal(record?.rex.instanceId, "instance:2", "the record pins the instance that hosts the new window");
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("buildMessage joins prompts and appends files", () => {
 	const temp = tempEnv();
 	try {

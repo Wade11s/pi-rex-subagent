@@ -65,9 +65,12 @@ The child extension never writes an exit code. A settled turn (`idle`) says the
 Rex 1.0 restores every session, tab and pane after a server restart with
 unchanged ids, restarting each terminal as a shell. **A restored tab is not the
 run.** The record pins the server instance that launched it (`instance_id` from
-`rex whoami`); a server reporting a different instance proves the process
-behind that tab cannot be the child, so the run is `gone` — never `exited`
-with a synthetic exit code, and never `unknown`, because the server answered.
+`rex whoami`) — read once at discovery and once more when the record is written
+after the launch, so a restart inside the launch window pins the instance that
+actually hosts the new tab; a server reporting a different instance proves the
+process behind that tab cannot be the child, so the run is `gone` — never
+`exited` with a synthetic exit code, and never `unknown`, because the server
+answered.
 A record without a pin (an older record, or a server that reports no instance
 id) keeps the unchanged rules: a changed endpoint or host id is `stale`, an
 unreachable server is `unknown`.

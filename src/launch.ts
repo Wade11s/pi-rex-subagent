@@ -303,6 +303,29 @@ function publishInFlightSessionId(runner: CommandRunner, key: string, sessionId:
 	sessionId.then(forget, forget);
 }
 
+/**
+ * The instance id to pin once the window exists. Discovery happens before the
+ * session and window are created, so a restart inside that window would pin an
+ * instance that no longer hosts the child: a live run would then read `gone`
+ * with no re-pin path. Re-read the server after the launch and pin what
+ * answers; a failed re-read, or one that reports a different endpoint or host,
+ * keeps the original pin rather than guessing.
+ */
+async function launchInstanceId(
+	location: RexLocation,
+	runner: CommandRunner,
+	env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+	if (!location.instanceId) return undefined;
+	try {
+		const current = await discoverRex(runner, env);
+		if (current.endpoint !== location.endpoint || current.hostId !== location.hostId) return location.instanceId;
+		return current.instanceId ?? location.instanceId;
+	} catch {
+		return location.instanceId;
+	}
+}
+
 export async function spawnRun(options: SpawnOptions, deps: SpawnDeps = {}): Promise<SpawnResult> {
 	const env = deps.env ?? process.env;
 	const runner = deps.runner ?? defaultRunner;
@@ -446,12 +469,13 @@ export async function spawnRun(options: SpawnOptions, deps: SpawnDeps = {}): Pro
 			reusedBatch = outcome.reusedBatch;
 			break;
 		}
+		const instanceId = await launchInstanceId(location, runner, env);
 		const updated: RunRecord = {
 			...record,
 			rex: {
 				endpoint: location.endpoint,
 				hostId: location.hostId,
-				...(location.instanceId ? { instanceId: location.instanceId } : {}),
+				...(instanceId ? { instanceId } : {}),
 				sessionId: launched.sessionId,
 				windowId: launched.windowId,
 				blockId: launched.blockId,
