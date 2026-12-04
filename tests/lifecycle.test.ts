@@ -1448,6 +1448,52 @@ test("openRun refuses to guess between several Rex apps", async () => {
 	}
 });
 
+test("openRun skips a Rex app whose connection is lost", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "client") {
+				return json({
+					clients: [
+						{ client_id: "client:live", connection_state: "connected", info: { kind: "app", label: "Live" } },
+						{ client_id: "client:dead", connection_state: "lost", info: { kind: "app", label: "Dead" } },
+					],
+				});
+			}
+			return result({ code: 0 });
+		});
+		const opened = await openRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(opened.clientId, "client:live", "a lost app neither counts as a second app nor gets selected");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("openRun refuses when the only Rex app's connection is lost", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "client") {
+				return json({
+					clients: [{ client_id: "client:dead", connection_state: "lost", info: { kind: "app", label: "Dead" } }],
+				});
+			}
+			return result({ code: 0 });
+		});
+		await assert.rejects(() => openRun("abc123", {}, { runner, env: temp.env }), /no Rex app is connected/);
+		const selected = runner.calls.some((call) => rexCommand(call.args).includes("session.select"));
+		assert.equal(selected, false, "a dead app must never be asked to show the run");
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("pruneRuns removes only vanished resources", async () => {
 	const temp = tempEnv();
 	try {

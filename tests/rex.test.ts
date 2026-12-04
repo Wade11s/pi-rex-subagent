@@ -229,6 +229,18 @@ test("listSessions and listApps tolerate extra fields", async () => {
 	assert.deepEqual(await listApps(location, apps), [{ clientId: "client:1", label: "MacBook" }]);
 });
 
+test("listApps skips a client whose connection is lost", async () => {
+	const runner = fakeRunner(() =>
+		json({
+			clients: [
+				{ client_id: "client:live", connection_state: "connected", info: { kind: "app", label: "Live" } },
+				{ client_id: "client:dead", connection_state: "lost", info: { kind: "app", label: "Dead" } },
+			],
+		}),
+	);
+	assert.deepEqual(await listApps(location, runner), [{ clientId: "client:live", label: "Live" }]);
+});
+
 test("listSessions reads a null list as empty and refuses a malformed one", async () => {
 	// A nil slice serialised as null is an empty server; a missing or malformed
 	// list, or an entry this program cannot address, is not an answer and must

@@ -477,6 +477,9 @@ export async function listApps(
 		const clientId = stringField(record, "client_id");
 		const info = asRecord(record?.info);
 		if (!clientId || !info || stringField(info, "kind") !== "app") continue;
+		// Rex keeps a client whose connection dropped for up to a minute and marks
+		// it lost; asking it to show a run would point the user at a dead app.
+		if (stringField(record, "connection_state") === "lost") continue;
 		apps.push({ clientId, label: stringField(info, "label") ?? clientId });
 	}
 	return apps;
