@@ -291,11 +291,12 @@ Probe cost is bounded:
   one in-flight validation. A cache entry never answers for a different pinned
   server instance, so a run spawned after a restart cannot lend its successful
   validation to an older run whose instance ended;
-- a restarted run costs no block probe: the instance check fails before any
-  probe, and failures are not cached, so every later probing command re-derives
-  the same terminal verdict. A cached success on a read path can still answer
-  for up to one TTL, so a restart is noticed within 10 s of the next probing
-  command;
+- the describe path costs a restarted run no block probe: the instance check
+  fails before any probe, and failures are not cached, so every later probing
+  command re-derives the same terminal verdict. Only `prune`'s removal decision
+  asks Rex about the pinned block. A cached success on a read path can still
+  answer for up to one TTL, so a restart is noticed within 10 s of the next
+  probing command;
 - probes run with a concurrency limit of 6;
 - `wait` bounds every Rex call by the remaining wall-clock budget, so one slow
   probe cannot blow past `--for`; an aborted parent wait also cancels its probe
@@ -306,12 +307,15 @@ Probe cost is bounded:
   streaming client has a separate runner because `defaultRunner`'s output cap
   and process timeout are inappropriate for a long-lived event stream.
 
-Mutating operations (`stop`, `open`) still validate uncached — they must not act
-against a server that changed seconds ago. `stop` accepts the same endpoint and
-host after a restart because it is closing the restored tab; `open` reports the
-restart instead of showing that tab. The accounting-aware stop's pre-stop
-classification also validates uncached, so a cached success from before a
-restart cannot make the dead child look live and postpone its finalization.
+Mutating operations (`stop`, `open`, `send`) still validate uncached — they must
+not act against a server that changed seconds ago. `send` classifies the run
+without the cache so a cached pre-restart success cannot make the restored
+tab's shell look like a live child and queue the message into an inbox nothing
+drains. `stop` accepts the same endpoint and host after a restart because it is
+closing the restored tab; `open` reports the restart instead of showing that
+tab. The accounting-aware stop's pre-stop classification also validates
+uncached, so a cached success from before a restart cannot make the dead child
+look live and postpone its finalization.
 
 Widgets use `probe: false`: they read only local files, which means they can
 briefly show a stale `busy`/`idle` for a process that just died. The next
