@@ -854,9 +854,9 @@ export async function pruneRuns(deps: Deps = {}): Promise<PruneResult> {
 		// window may still exist. Ask Rex about the pinned block and remove the
 		// record only when it reports that block missing; an undetermined probe
 		// keeps the record.
-		const blockGone =
-			current?.probeState === "missing" ||
-			(current?.probeState === "restarted" && (await pinnedBlockGone(entry.record, deps)));
+		const probe = current?.probeState;
+		const restartVerdict = probe === "restarted";
+		const blockGone = probe === "missing" || (restartVerdict && (await pinnedBlockGone(entry.record, deps)));
 		const vanished = state === "stopped" || (state === "gone" && blockGone);
 		if (vanished) {
 			removed.push(entry.record.handle);

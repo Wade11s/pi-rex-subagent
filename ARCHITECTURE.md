@@ -352,6 +352,15 @@ CLI JSON and tool lifecycle payloads use the canonical fields and adapters in
 `src/contracts.ts`. Pi's standard `usage` and the accounting cursors are
 tool-only extensions: `src/contracts.ts` deliberately has no accounting shape.
 
+`RunView` — the lifecycle's own view, not a published contract — additionally
+carries the raw probe outcome (`probeState`), the record and the status.
+`probeState` exists for the one decision that must tell two `gone` views apart:
+`missing` is a probe that proved the block gone, while `restarted` is a verdict
+about the server instance that still needs its own block probe before `prune`
+may delete a record. The field is deliberately absent from `RunSummary`,
+`RunDetail`, the wait outcome entry and the stop outcome, so a published result
+keeps the canonical field set.
+
 > Why: [ADR-0005](docs/adr/0005-parent-owns-usage-cursors.md),
 > [ADR-0008](docs/adr/0008-finalization-is-decided-before-the-stop.md),
 > [ADR-0011](docs/adr/0011-deepen-four-shallow-seams.md).

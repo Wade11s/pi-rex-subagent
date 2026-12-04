@@ -23,8 +23,11 @@ import {
 	withInboxLock,
 	InboxLockStolen,
 	observeRun,
+	type ProbeState,
+	type RunProbe,
 	type RunRecord,
 } from "../src/record.ts";
+import type { ProbeState as AdapterProbeState } from "../src/rex.ts";
 import { runDir, runDirFrom } from "../src/run-dir.ts";
 import { tempEnv } from "./helpers.ts";
 
@@ -78,6 +81,22 @@ test("parseRecord keeps an optional pinned server instance", () => {
 	const unpinned = parseRecord(baseRecord);
 	assert.ok(unpinned);
 	assert.equal(unpinned.rex.instanceId, undefined);
+});
+
+test("the probe outcome vocabulary has one declaration", () => {
+	// The state machine (`RunProbe`) and the adapter (`ProbeResult`) must spell the
+	// same union. This record is exhaustive over the adapter's outcomes and every
+	// value must be a `RunProbe` outcome, so re-spelling the union in one place and
+	// forgetting the other fails to typecheck instead of drifting at runtime.
+	const outcomes: Record<AdapterProbeState, RunProbe["state"]> = {
+		running: "running",
+		exited: "exited",
+		missing: "missing",
+		unknown: "unknown",
+		restarted: "restarted",
+	};
+	const recordOutcomes: Record<ProbeState, true> = { running: true, exited: true, missing: true, unknown: true, restarted: true };
+	assert.deepEqual(Object.keys(outcomes).sort(), Object.keys(recordOutcomes).sort());
 });
 
 test("parseStatus validates shape", () => {

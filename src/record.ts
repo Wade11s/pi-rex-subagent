@@ -100,6 +100,15 @@ export interface RunStatus {
 /** What the OS-level process behind the Rex window is doing. */
 export type ProcessState = "starting" | "running" | "exited" | "gone" | "unknown";
 
+/**
+ * What the Rex probe answers about the process behind a run's terminal.
+ *
+ * Declared here, once: the record/status schema owns every state vocabulary,
+ * and `src/rex.ts` derives its `ProbeState` from this one so a new outcome
+ * cannot be added to the adapter and forgotten by `observeRun`.
+ */
+export type ProbeState = "running" | "exited" | "missing" | "unknown" | "restarted";
+
 export type DisplayState =
 	| "starting"
 	| "busy"
@@ -351,7 +360,7 @@ export function writeStatus(dir: string, status: StatusWrite): void {
 
 /** The part of a Rex probe that the state machine needs. */
 export interface RunProbe {
-	state: "running" | "exited" | "missing" | "unknown" | "restarted";
+	state: ProbeState;
 	exitCode?: number;
 }
 

@@ -1,4 +1,11 @@
 import { spawn } from "node:child_process";
+import type { ProbeState } from "./record.ts";
+
+/**
+ * The probe outcome vocabulary is declared once, in the record schema, so an
+ * outcome added for the adapter cannot be missed by the state machine.
+ */
+export type { ProbeState };
 
 export interface CommandRunOptions {
 	cwd?: string;
@@ -431,8 +438,6 @@ export async function listWindows(
 	}
 	return result;
 }
-
-export type ProbeState = "running" | "exited" | "missing" | "unknown" | "restarted";
 
 export interface ProbeResult {
 	state: ProbeState;
