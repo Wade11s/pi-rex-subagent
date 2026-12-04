@@ -174,7 +174,6 @@ function spawnFixture(sessions: { session_id: string; label: string }[] = []): S
 		}
 		if (cmd[0] === "window" && cmd[1] === "new") return json({ window_id: "window:2", block_ids: ["block:2"] });
 		if (cmd[0] === "block" && cmd[1] === "call") return json({ last_exit: null, child: { pid: 1 } });
-		if (cmd[0] === "block" && cmd[1] === "inspect") return json({ block: { window_id: "window:parent" } });
 		if (cmd[0] === "session" && cmd[1] === "inspect") {
 			return json({ windows: [{ window_id: "window:new", layers: [{ blocks: [{ block_id: "block:new" }] }] }] });
 		}
@@ -261,11 +260,6 @@ test("spawnRun creates a session, stages metadata and queues the prompt", async 
 			{ runner: fixture.runner, env: { ...fixture.env, REX_SESSION: "session:parent", REX_BLOCK: "block:parent" } },
 		);
 		const record = readRecord(spawned.handle, fixture.env);
-		assert.deepEqual(record?.parentRex, {
-			sessionId: "session:parent",
-			windowId: "window:parent",
-			blockId: "block:parent",
-		});
 		assert.equal(record?.state, "running");
 		assert.equal(record?.rex.sessionId, "session:new");
 		assert.equal(record?.rex.windowId, "window:new");
@@ -278,13 +272,27 @@ test("spawnRun creates a session, stages metadata and queues the prompt", async 
 
 		assert.equal(record?.title, "alpha — grok");
 		const run = runDir(spawned.handle, fixture.env);
+		// Rex 1.0 terminals no longer set REX_SESSION, and nothing reads the
+		// parent's tab any more: the record must not carry one.
+		const metadata = JSON.parse(readFileSync(join(run.dir, "metadata.json"), "utf8")) as Record<string, unknown>;
+		assert.equal("parentRex" in metadata, false, "a spawned run records no parent tab location");
+		assert.equal(
+			fixture.runner.calls.some((call) => rexCommand(call.args).slice(0, 2).join(" ") === "block inspect"),
+			false,
+			"spawn must not inspect the parent's block",
+		);
 		const script = readFileSync(join(run.dir, "child.sh"), "utf8");
 		assert.match(script, new RegExp(`export REX_SUBAGENT_RUN_DIR='${run.dir}'`));
 		assert.match(script, /export REX_SUBAGENT_TITLE='alpha — grok'/);
 		assert.ok(!script.includes("PI_PROGRAM_STATUS"), "OSC 7501 must stay enabled");
-		assert.match(script, /export REX_SUBAGENT_REX='/);
+		assert.ok(!script.includes("REX_SUBAGENT_REX"), "the child needs no Rex binary path");
 		assert.match(script, /export PI_REX_SUBAGENT_HANDLE='[0-9a-f]{6}'/);
+		// A child's own `rex` calls must never default to the spawned session.
 		assert.match(script, /unset REX_SESSION REX_BLOCK REX_CLIENT/);
+		// Pi reports a Program Resume command only when Rex's token is set, so the
+		// child must never see it: Rex must not save the child Pi across a restart.
+		assert.match(script, /^unset .*\bOSC7577_TOKEN\b/m);
+		assert.match(script, /^exec /m, "Pi stays the terminal's direct child");
 		assert.match(script, /exec '.*\/pi' '-e' '.*\/src\/child\.ts' '--session-dir' .*'--model' 'grok'/);
 		assert.ok(!script.includes("'--mode'"));
 		assert.ok(!script.includes("'-p'"));

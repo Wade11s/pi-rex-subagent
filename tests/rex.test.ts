@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as rex from "../src/rex.ts";
 import {
 	RexError,
 	addWindow,
@@ -7,7 +8,6 @@ import {
 	createSession,
 	defaultRunner,
 	discoverRex,
-	inspectBlock,
 	killSession,
 	listApps,
 	listSessions,
@@ -198,13 +198,10 @@ test("JSON calls report exit code 4 as unavailable and never read exit 3 as an a
 	);
 });
 
-test("inspectBlock resolves the parent window", async () => {
-	const runner = fakeRunner(() => json({ block: { window_id: "window:9" } }));
-	assert.equal(await inspectBlock(location, "session:1", "block:1", runner), "window:9");
-	assert.deepEqual(rexCommand(runner.calls[0].args), ["block", "inspect", "-s", "session:1", "block:1", "--json"]);
-
-	const empty = fakeRunner(() => json({ block: {} }));
-	assert.equal(await inspectBlock(location, "session:1", "block:1", empty), undefined);
+test("the adapter exposes no block-inspection query for the parent window", () => {
+	// Only `/back` needed to know which window a block lived in; nothing reads
+	// the parent tab any more, so the query is gone rather than unused.
+	assert.equal("inspectBlock" in rex, false);
 });
 
 test("listWindows reads block ids out of layers", async () => {
