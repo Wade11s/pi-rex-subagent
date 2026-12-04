@@ -204,6 +204,7 @@ test("cli reports a restarted server as gone, refuses messages, and manages the 
 		assert.equal(waited.outcome, "gone");
 		assert.equal(waited.state, "gone");
 		assert.equal(waited.processExitCode, null);
+		assert.match(waited.detail, /restarted/, "wait alone explains the gone run");
 
 		const inboxBefore = inboxIndexes(runDir(spawned.handle, fixture.env).dir);
 		const sent = await cli(fixture.env, ["send", spawned.handle, "into the void", "--json"]);

@@ -740,6 +740,37 @@ test("waitRuns resolves a restarted run as gone at once", async () => {
 	}
 });
 
+test("waitRuns carries the restart detail on the terminal result in both modes", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "block" && cmd.at(-1) === "program_status") return json({ records: [] });
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		// A parent that branches on the wait result alone must be able to explain
+		// the gone run; a second status call is not part of the contract.
+		const [all] = await waitRuns(["abc123"], { timeoutMs: 5000, pollMs: 50 }, { runner, env: temp.env });
+		assert.equal(all.outcome, "gone");
+		assert.match(all.detail ?? "", /restarted/, "the all-settled barrier carries the view's detail");
+
+		const [any] = await waitRuns(
+			["abc123"],
+			{ mode: "any", timeoutMs: 5000, pollMs: 50 },
+			{ runner, env: temp.env, watchEvents: () => ({ close: () => {} }) },
+		);
+		assert.equal(any.outcome, "gone");
+		assert.match(any.detail ?? "", /restarted/, "wait --any carries the view's detail too");
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("waitRuns resolves on idle and times out on a busy run", async () => {
 	const temp = tempEnv();
 	try {

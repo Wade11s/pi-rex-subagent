@@ -422,6 +422,7 @@ test("a restarted server reads as gone through both surfaces and refuses message
 		assert.equal(outcome.outcome, "gone");
 		assert.equal(outcome.state, "gone");
 		assert.equal(outcome.processExitCode, null);
+		assert.match(outcome.detail, /restarted/, "rex_wait alone explains the gone run");
 		const cliWait = await cli(fixture.env, ["wait", handle, "--for", "20s", "--json"]);
 		assert.equal(cliWait.code, 1, `${cliWait.stdout}\n${cliWait.stderr}`);
 		assert.deepEqual(outcome, JSON.parse(cliWait.stdout)[0]);

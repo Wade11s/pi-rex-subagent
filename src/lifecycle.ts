@@ -392,6 +392,9 @@ function anyResult(observation: AnyObservation, env: NodeJS.ProcessEnv): WaitRes
 		agentState: current.agentState,
 		turn: current.turn,
 		processExitCode: current.processExitCode,
+		// The view's detail travels with the result: a parent branching on `wait`
+		// alone can explain a gone run (a server restart) without a second call.
+		...(current.detail !== undefined ? { detail: current.detail } : {}),
 	};
 	// A real terminal state takes precedence over a stale OSC status record.
 	if (normal && normal !== "idle") {
@@ -595,6 +598,9 @@ export async function waitRuns(handles: string[], options: WaitOptions = {}, dep
 				agentState: current.agentState,
 				turn: current.turn,
 				processExitCode: current.processExitCode,
+				// The view's detail travels with the result: a parent that sees `gone`
+				// learns the server restarted without a second status call.
+				...(current.detail !== undefined ? { detail: current.detail } : {}),
 			};
 			if (outcome === "exited" && queued > 0) result.pendingMessages = queued;
 			results.set(entry.handle, result);
