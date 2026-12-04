@@ -449,7 +449,9 @@ Nothing is written to the terminal from the extension, so the TUI is untouched.
   the same ids, but the child ended with the old server — so the run reads
   `gone`, with a detail saying the server restarted. A restored tab is not the
   run: `wait` resolves `gone` at once (exit code 1), `send` refuses, and nothing
-  is ever queued into an inbox that nothing drains.
+  is ever queued into an inbox that nothing drains. `stop` still closes the
+  restored tab and confirms `stopped`, while `prune` keeps the record because
+  that tab still exists.
 - **A child cannot navigate to the parent.** The child TUI has no `/back`, and
   runs record no parent tab location; `rex-subagent open <handle>` is the way to
   show a run's tab.
@@ -501,7 +503,7 @@ npm run test:live # opt-in: real Rex server, real Pi TUI turns (costs API calls)
 - Nothing restarts a dead run: `exited`, `gone`, `stopped` and `failed` are
   terminal. Spawn a new run instead. That includes a server restart: the
   restored tab stays open until `stop` or you close it, and the widget keeps
-  showing the child's last local state until a probing command runs.
+  showing the restarted child's last local state until a probing command runs.
 - A run whose server restarted stays `gone` even if a Rex trust rule brings a
   process back into its restored tab: nothing in this package reattaches to it.
 - Runs that share a `group` are tabs of one Rex session within one Pi process:

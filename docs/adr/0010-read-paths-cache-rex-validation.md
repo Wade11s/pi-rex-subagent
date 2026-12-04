@@ -2,7 +2,8 @@
 
 `status`, `list` and `wait` cache a successful `rex whoami` for 10 s per runner
 and endpoint, bound probes to 6 at a time, and make `wait` bound every Rex call
-by the remaining deadline. `stop` and `open` always validate uncached.
+by the remaining deadline. `stop` and `open` always validate uncached, as does
+the accounting-aware stop's pre-stop classification.
 
 ## Considered Options
 
@@ -17,4 +18,9 @@ by the remaining deadline. `stop` and `open` always validate uncached.
 
 Widgets pass `probe: false` and read local files only, so they can briefly show
 a stale `busy`/`idle` for a process that just died; the next probing command
-corrects it.
+corrects it. The cache key includes the pinned server instance, so a run
+spawned after a restart never lends its successful validation to an older run
+whose instance ended. A mutating stop may accept the same endpoint and host
+with a new instance because it is closing the tab Rex restored; an accounting
+stop classifies the pre-stop state uncached for the same reason. `open` reports
+the restart instead of showing the restored shell as the run.
