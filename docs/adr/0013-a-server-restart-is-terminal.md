@@ -43,6 +43,13 @@ pin, no new outcome.
 - `wait` resolves the run as `gone` at once and the CLI exits 1; `send` refuses
   it and writes nothing. Both follow from `gone` already being terminal
   ([ADR-0003](0003-stopping-is-not-terminal.md)).
+- `stop` closes the restored tab by the record's pinned ids: Rex restored it
+  under exactly the ids the record holds, so the stop is still the right
+  operation. It validates the pinned endpoint and host uncached and accepts the
+  same endpoint and host with a **different instance** while a changed endpoint
+  or host stays refused as `stale`. The tolerance belongs to this ADR, because
+  it follows from "a restored tab is not the run" rather than from caching
+  ([ADR-0010](0010-read-paths-cache-rex-validation.md)).
 - The describe path reports the restart instead of swallowing the validation
   failure as `unknown`, and that verdict replaces the block probe, so
   describing a restarted run costs no block call. Only `prune`'s removal

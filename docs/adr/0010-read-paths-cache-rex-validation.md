@@ -20,7 +20,9 @@ Widgets pass `probe: false` and read local files only, so they can briefly show
 a stale `busy`/`idle` for a process that just died; the next probing command
 corrects it. The cache key includes the pinned server instance, so a run
 spawned after a restart never lends its successful validation to an older run
-whose instance ended. A mutating stop may accept the same endpoint and host
-with a new instance because it is closing the tab Rex restored; an accounting
-stop classifies the pre-stop state uncached for the same reason. `open` reports
-the restart instead of showing the restored shell as the run.
+whose instance ended. An accounting stop classifies the pre-stop state uncached
+for the same reason: a cached success would let a dead child look live and
+postpone its finalization. What a mutating stop may do with a changed instance
+is [ADR-0013](0013-a-server-restart-is-terminal.md)'s decision, not the
+cache's; `open` reports the restart instead of showing the restored shell as
+the run.
