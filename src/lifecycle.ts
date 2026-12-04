@@ -176,7 +176,8 @@ export async function describeRun(
 		const message = error instanceof Error ? error.message : String(error);
 		// A restarted server answered and proved the process behind the restored
 		// tab cannot be the child. It is not "unknown": Rex was reached.
-		probe = error instanceof LifecycleError && error.kind === "restarted" ? { state: "restarted", detail: message } : { state: "unknown", detail: message };
+		const restarted = error instanceof LifecycleError && error.kind === "restarted";
+		probe = restarted ? { state: "restarted", detail: message } : { state: "unknown", detail: message };
 	}
 	return view(record, observeRun(record, status, probe), status, probe.detail);
 }
