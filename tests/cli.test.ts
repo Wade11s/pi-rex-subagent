@@ -105,6 +105,10 @@ test("cli end to end: spawn, wait, logs, send, stop over a fake Rex server", asy
 		assert.ok(!childScript.includes("PI_PROGRAM_STATUS"), "the protocol must stay on");
 		assert.ok(!childScript.includes("REX_SUBAGENT_REX"), "the launcher hands the child no Rex binary path");
 		assert.match(childScript, /unset REX_SESSION REX_BLOCK REX_CLIENT/);
+		// The child must not be able to report a Program Resume command, so Rex
+		// never restores it as a Pi; `exec` keeps the exit-code semantics.
+		assert.match(childScript, /^unset .*\bOSC7577_TOKEN\b/m);
+		assert.match(childScript, /^exec /m);
 
 		const logs = await cli(fixture.env, ["logs", spawned.handle]);
 		assert.match(logs.stdout, /=== prompt 1 ===\nfirst task/);
