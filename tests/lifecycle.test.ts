@@ -5,6 +5,7 @@ import test from "node:test";
 import { UsageError, buildMessage, buildPiArgs, spawnRun } from "../src/launch.ts";
 import {
 	describeRun,
+	doctor,
 	listRuns,
 	openRun,
 	pruneRuns,
@@ -1560,6 +1561,34 @@ test("listRuns validates the pinned server once for many runs", async () => {
 		assert.equal(whoamiCalls.length, 1, `expected one whoami, got ${whoamiCalls.length}`);
 		const probes = runner.calls.filter((call) => rexCommand(call.args)[0] === "block");
 		assert.equal(probes.length, 4, "every run is still probed individually");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("doctor reports the Rex server version and API revision", async () => {
+	const temp = tempEnv();
+	try {
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json({ ...WHOAMI, rex_version: "1.0.1", api_revision: 31 });
+			if (cmd[0] === "ls") return json({ sessions: [] });
+			if (cmd[0] === "client") {
+				return json({
+					clients: [
+						{ client_id: "client:1", connection_state: "connected", info: { kind: "app", label: "Rex" } },
+						{ client_id: "client:2", connection_state: "lost", info: { kind: "app", label: "Dead" } },
+					],
+				});
+			}
+			return result({ code: 1, stderr: "unexpected" });
+		});
+		const report = await doctor({ runner, env: temp.env });
+		assert.equal(report.rexVersion, "1.0.1");
+		assert.equal(report.apiRevision, 31);
+		assert.equal(report.version, "1.0.1", "the existing version field keeps its meaning");
+		assert.deepEqual(report.apps, ["Rex"], "a lost app is not reported as connected");
+		assert.equal(report.setup.status, "missing");
 	} finally {
 		temp.cleanup();
 	}

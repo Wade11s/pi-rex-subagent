@@ -370,8 +370,16 @@ test("cli doctor reports the fake server", async () => {
 		assert.equal(parsed.endpoint, "unix:///tmp/fake-rex.sock");
 		assert.equal(parsed.hostId, "host-fake");
 		assert.deepEqual(parsed.apps, ["Fake Rex"]);
+		assert.equal(parsed.rexVersion, "1.0.1");
+		assert.equal(parsed.apiRevision, 31);
 		assert.equal(parsed.setup.status, "missing");
 		assert.equal(existsSync(join(fixture.dir, "agent", "bin", "rex-subagent")), false, "doctor must not modify the installation");
+
+		const text = await cli(fixture.env, ["doctor"]);
+		assert.equal(text.code, 0, text.stderr);
+		assert.match(text.stdout, /rex\s+1\.0\.1/);
+		assert.match(text.stdout, /API revision 31/);
+		assert.match(text.stdout, /endpoint  unix:\/\/\/tmp\/fake-rex\.sock/);
 	} finally {
 		fixture.cleanup();
 	}

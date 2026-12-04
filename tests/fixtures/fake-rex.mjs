@@ -91,7 +91,14 @@ if (process.env.FAKE_REX_FAIL === "1" && command !== "whoami") {
 }
 
 if (command === "whoami") {
-	emit({ endpoint: "unix:///tmp/fake-rex.sock", host_id: "host-fake", account: "tester", rex_version: "fake-1", pid: process.pid });
+	emit({
+		endpoint: "unix:///tmp/fake-rex.sock",
+		host_id: "host-fake",
+		account: "tester",
+		rex_version: "1.0.1",
+		api_revision: 31,
+		pid: process.pid,
+	});
 } else if (command === "ls") {
 	emit({ sessions: state.sessions.map(({ session_id, label }) => ({ session_id, label })) });
 } else if (command === "new") {

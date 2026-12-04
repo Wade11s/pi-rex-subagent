@@ -22,7 +22,14 @@ import { fakeRunner, json, rexCommand, result } from "./helpers.ts";
 const location = { endpoint: "unix:///tmp/rex.sock", hostId: "host-1" };
 
 function whoami(overrides: Record<string, unknown> = {}) {
-	return json({ endpoint: "unix:///tmp/rex.sock", host_id: "host-1", account: "me", rex_version: "1.2.3", ...overrides });
+	return json({
+		endpoint: "unix:///tmp/rex.sock",
+		host_id: "host-1",
+		account: "me",
+		rex_version: "1.2.3",
+		api_revision: 31,
+		...overrides,
+	});
 }
 
 test("rexArgs pins the server and forbids autostart", () => {
@@ -43,6 +50,7 @@ test("discoverRex reads the local endpoint", async () => {
 	assert.equal(found.endpoint, "unix:///tmp/rex.sock");
 	assert.equal(found.hostId, "host-1");
 	assert.equal(found.version, "1.2.3");
+	assert.equal(found.apiRevision, 31);
 	assert.deepEqual(runner.calls[0].args, ["whoami", "--json"]);
 });
 

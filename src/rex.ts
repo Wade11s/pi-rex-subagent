@@ -142,7 +142,10 @@ export interface RexLocation {
 	endpoint: string;
 	hostId: string;
 	account?: string;
+	/** The server's `rex_version`, as `whoami` reports it. */
 	version?: string;
+	/** The server's `api_revision`; `doctor` reports it so a user can compare baselines. */
+	apiRevision?: number;
 	pid?: number;
 }
 
@@ -241,6 +244,7 @@ export async function discoverRex(
 		hostId,
 		account: stringField(parsed, "account"),
 		version: stringField(parsed, "rex_version"),
+		apiRevision: numberField(parsed, "api_revision"),
 		pid: numberField(parsed, "pid"),
 	};
 }
