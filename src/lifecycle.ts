@@ -10,10 +10,12 @@ import {
 	readProgramStatus,
 	selectSession,
 	validateRex,
+	RexError,
 	DEFAULT_TIMEOUT_MS,
 	type CommandRunner,
 	type ProbeResult,
 	type ProgramStatusRecord,
+	type RexFailureKind,
 	type RexLocation,
 } from "./rex.ts";
 import { watchRexEvents, type RexBlockEvent, type RexEventSubscription, type WatchRexEvents } from "./rex-events.ts";
@@ -40,7 +42,15 @@ export interface Deps {
 	env?: NodeJS.ProcessEnv;
 }
 
-export class LifecycleError extends Error {}
+export class LifecycleError extends Error {
+	/** The Rex failure that caused this error, when Rex was the one refusing. */
+	readonly kind?: RexFailureKind;
+
+	constructor(message: string, kind?: RexFailureKind) {
+		super(message);
+		if (kind) this.kind = kind;
+	}
+}
 
 export interface RunView {
 	handle: string;
@@ -98,10 +108,14 @@ function view(record: RunRecord, observation: RunObservation, status?: RunStatus
 /** Trust only the pinned server the run was launched on. */
 export async function pinnedLocation(record: RunRecord, deps: Deps = {}): Promise<RexLocation> {
 	const runner = deps.runner ?? defaultRunner;
+	const { endpoint, hostId, instanceId } = record.rex;
 	try {
-		return await validateRex({ endpoint: record.rex.endpoint, hostId: record.rex.hostId }, runner);
+		return await validateRex({ endpoint, hostId, instanceId }, runner);
 	} catch (error) {
-		throw new LifecycleError(error instanceof Error ? error.message : String(error));
+		throw new LifecycleError(
+			error instanceof Error ? error.message : String(error),
+			error instanceof RexError ? error.kind : undefined,
+		);
 	}
 }
 
@@ -159,7 +173,11 @@ export async function describeRun(
 		const location = await pinnedLocationCached(record, deps);
 		probe = await probeBlock(location, record.rex.sessionId, record.rex.blockId, deps.runner ?? defaultRunner);
 	} catch (error) {
-		probe = { state: "unknown", detail: error instanceof Error ? error.message : String(error) };
+		const message = error instanceof Error ? error.message : String(error);
+		// A restarted server answered and proved the process behind the restored
+		// tab cannot be the child. It is not "unknown": Rex was reached.
+		const restarted = error instanceof LifecycleError && error.kind === "restarted";
+		probe = restarted ? { state: "restarted", detail: message } : { state: "unknown", detail: message };
 	}
 	return view(record, observeRun(record, status, probe), status, probe.detail);
 }

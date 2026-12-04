@@ -89,7 +89,7 @@ export const defaultRunner: CommandRunner = {
 	},
 };
 
-export type RexFailureKind = "unavailable" | "invalid" | "failed" | "stale";
+export type RexFailureKind = "unavailable" | "invalid" | "failed" | "stale" | "restarted";
 
 /**
  * Rex's stable exit codes (verified on Rex Server 1.0.1 and preview.25): a
@@ -141,6 +141,8 @@ export class RexError extends Error {
 export interface RexLocation {
 	endpoint: string;
 	hostId: string;
+	/** The server instance that launched a run; a different one means it restarted. */
+	instanceId?: string;
 	account?: string;
 	/** The server's `rex_version`, as `whoami` reports it. */
 	version?: string;
@@ -242,6 +244,7 @@ export async function discoverRex(
 	return {
 		endpoint,
 		hostId,
+		instanceId: stringField(parsed, "instance_id"),
 		account: stringField(parsed, "account"),
 		version: stringField(parsed, "rex_version"),
 		apiRevision: numberField(parsed, "api_revision"),
@@ -260,6 +263,15 @@ export async function validateRex(
 	if (!endpoint || !hostId) throw new RexError("invalid", "rex whoami did not report an endpoint and host_id");
 	if (endpoint !== location.endpoint || hostId !== location.hostId) {
 		throw new RexError("stale", `Rex server changed (${endpoint} / ${hostId}); the run cannot be managed`);
+	}
+	// A restart restores the same endpoint and host with a new instance. Only a
+	// run that pinned an instance can tell; a missing instance keeps today's rule.
+	const instanceId = stringField(parsed, "instance_id");
+	if (location.instanceId && instanceId && instanceId !== location.instanceId) {
+		throw new RexError(
+			"restarted",
+			`Rex server restarted since this run launched (instance ${instanceId}, run pinned ${location.instanceId}); the child process ended with the old server`,
+		);
 	}
 	return location;
 }
@@ -404,7 +416,7 @@ export async function listWindows(
 	return result;
 }
 
-export type ProbeState = "running" | "exited" | "missing" | "unknown";
+export type ProbeState = "running" | "exited" | "missing" | "unknown" | "restarted";
 
 export interface ProbeResult {
 	state: ProbeState;
