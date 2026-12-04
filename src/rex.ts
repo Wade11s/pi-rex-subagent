@@ -466,19 +466,6 @@ export async function selectSession(
 	}
 }
 
-/** Resolve the window that holds a block, used to remember the parent tab. */
-export async function inspectBlock(
-	location: RexLocation,
-	sessionId: string,
-	blockId: string,
-	runner: CommandRunner = defaultRunner,
-): Promise<string | undefined> {
-	const parsed = asRecord(
-		await rexJson(location, ["block", "inspect", "-s", sessionId, blockId, "--json"], runner, "block inspect"),
-	);
-	return stringField(asRecord(parsed?.block), "window_id");
-}
-
 export interface ProgramStatusRecord {
 	id?: string;
 	state?: string;

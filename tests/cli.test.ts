@@ -103,7 +103,8 @@ test("cli end to end: spawn, wait, logs, send, stop over a fake Rex server", asy
 		// The launcher must not touch Pi's OSC 7501 reporting.
 		const childScript = readFileSync(join(runDir(spawned.handle, fixture.env).dir, "child.sh"), "utf8");
 		assert.ok(!childScript.includes("PI_PROGRAM_STATUS"), "the protocol must stay on");
-		assert.match(childScript, /export REX_SUBAGENT_REX='/);
+		assert.ok(!childScript.includes("REX_SUBAGENT_REX"), "the launcher hands the child no Rex binary path");
+		assert.match(childScript, /unset REX_SESSION REX_BLOCK REX_CLIENT/);
 		// The child must not be able to report a Program Resume command, so Rex
 		// never restores it as a Pi; `exec` keeps the exit-code semantics.
 		assert.match(childScript, /^unset .*\bOSC7577_TOKEN\b/m);

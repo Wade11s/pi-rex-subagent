@@ -6,7 +6,6 @@ import {
 	createSession,
 	defaultRunner,
 	discoverRex,
-	inspectBlock,
 	listSessions,
 	RexError,
 	type CommandRunner,
@@ -18,7 +17,6 @@ import {
 	newHandle,
 	runDirFor,
 	writeRecord,
-	type ParentRexLocation,
 	type RunRecord,
 } from "./record.ts";
 import { runTitle, sanitizeLabel, sessionLabel } from "./labels.ts";
@@ -246,29 +244,6 @@ export async function resolveBatch(
 	return { sessionId: existing?.sessionId, label };
 }
 
-/** Remember the parent's Rex tab so the child can offer a way back. */
-export async function captureParentLocation(
-	location: RexLocation,
-	runner: CommandRunner,
-	env: NodeJS.ProcessEnv,
-): Promise<ParentRexLocation | undefined> {
-	const sessionId = env.REX_SESSION;
-	if (!sessionId) return undefined;
-	const blockId = env.REX_BLOCK;
-	let windowId: string | undefined;
-	if (blockId) {
-		try {
-			windowId = await inspectBlock(location, sessionId, blockId, runner);
-		} catch {
-			// The parent tab is a convenience; never fail a spawn over it.
-		}
-	}
-	const parent: ParentRexLocation = { sessionId };
-	if (windowId) parent.windowId = windowId;
-	if (blockId) parent.blockId = blockId;
-	return parent;
-}
-
 export interface SpawnResult {
 	handle: string;
 	record: RunRecord;
@@ -338,7 +313,6 @@ export async function spawnRun(options: SpawnOptions, deps: SpawnDeps = {}): Pro
 	}
 
 	const location = await discoverRex(runner, env);
-	const parentRex = await captureParentLocation(location, runner, env);
 	ensureRunsRoot(env);
 	let handle = newHandle();
 	for (let attempt = 0; attempt < 5 && existsSync(runDirFor(handle, env)); attempt += 1) handle = newHandle();
@@ -364,8 +338,6 @@ export async function spawnRun(options: SpawnOptions, deps: SpawnDeps = {}): Pro
 	});
 
 	const childEnv: Record<string, string> = { ...(options.extraEnv ?? {}) };
-	// `/back` shells out to the same Rex CLI this machine used to spawn the run.
-	childEnv.REX_SUBAGENT_REX = findExecutable("rex", env) ?? "rex";
 	const scriptPath = join(dir, "child.sh");
 	writeFileSync(
 		scriptPath,
@@ -397,7 +369,6 @@ export async function spawnRun(options: SpawnOptions, deps: SpawnDeps = {}): Pro
 		thinking: options.thinking,
 		launchArgs: piArgs,
 		parentSessionId: options.parentSessionId,
-		parentRex,
 		rex: { endpoint: location.endpoint, hostId: location.hostId, sessionId: "", windowId: "", blockId: "" },
 		state: "starting",
 		createdAt,
