@@ -86,7 +86,8 @@ export function registerAccountingTools(pi: ExtensionAPI, deps: AccountingToolDe
 	const launch = deps.spawn ?? ((options: SpawnOptions) => spawnRun(options, { env: deps.env }));
 	const wait = deps.wait ?? ((handles: string[], options: WaitOptions) => waitRuns(handles, options, { env: deps.env }));
 	const stop = deps.stop ?? ((handle: string, options: StopOptions) => stopRun(handle, options, { env: deps.env }));
-	const describe = deps.describe ?? ((handle: string) => describeRun(handle, { env: deps.env }));
+	const describe =
+		deps.describe ?? ((handle: string) => describeRun(handle, { env: deps.env }, { uncached: true }));
 	const remove = deps.remove ?? ((handle: string) => removeRun(handle, deps.env));
 	const finalizationTimeoutMs = deps.finalizationTimeoutMs ?? DEFAULT_FINALIZATION_WAIT_MS;
 

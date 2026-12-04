@@ -437,6 +437,74 @@ test("a restarted server reads as gone through both surfaces and refuses message
 	}
 });
 
+test("rex_stop collects a restarted child's last snapshot as unconfirmed and removes it", async () => {
+	// A unique endpoint keeps an earlier fixture's cached validation out of this one.
+	const fixture = setup("parent-1", { endpoint: `unix:///tmp/fake-rex-restart-stop-${process.pid}.sock` });
+	const parent = tools(fixture.env, fixture.dir, "parent-1", { finalizationTimeoutMs: 100 });
+	try {
+		await parent.start();
+		const spawned = await parent.execute("rex_spawn", {
+			prompt: "work",
+			name: "restart-stop",
+			extraEnv: { FAKE_PI_STOP: "ignore" },
+		});
+		const handle = spawnedHandle(spawned);
+		await waitForStatus(fixture.env, handle, "idle");
+		const run = runDir(handle, fixture.env);
+		const durable = JSON.parse(readFileSync(run.snapshotPath(), "utf8"));
+		assert.equal(durable.final, false, "the child has not published a final snapshot");
+
+		// Warm the read-path validation cache with the old instance before restart.
+		const before = await parent.execute("rex_status", { handle });
+		assert.equal(before.details.processState, "running");
+
+		await restartFakeRex(fixture.env);
+
+		const stopped = await parent.execute("rex_stop", { handle, remove: true });
+		assert.equal(stopped.isError, undefined, stopped.content[0]?.text);
+		assert.equal(stopped.details.runs[0].final, false);
+		assert.equal(stopped.details.runs[0].finalization, "unconfirmed");
+		assert.deepEqual(stopped.usage, durable.usage, "the durable non-final snapshot is collected without an invented delta");
+		assert.equal(existsSync(run.dir), false, "records are removed after the terminal observation");
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("rex_stop leaves a malformed restarted snapshot untouched", async () => {
+	const fixture = setup("parent-1", { endpoint: `unix:///tmp/fake-rex-restart-malformed-${process.pid}.sock` });
+	const parent = tools(fixture.env, fixture.dir, "parent-1", { finalizationTimeoutMs: 100 });
+	try {
+		await parent.start();
+		const spawned = await parent.execute("rex_spawn", {
+			prompt: "work",
+			name: "restart-malformed",
+			extraEnv: { FAKE_PI_STOP: "ignore" },
+		});
+		const handle = spawnedHandle(spawned);
+		await waitForStatus(fixture.env, handle, "idle");
+		await restartFakeRex(fixture.env);
+
+		const run = runDir(handle, fixture.env);
+		const original = readFileSync(run.snapshotPath(), "utf8");
+		writeFileSync(run.snapshotPath(), "not-json\n");
+		const malformed = await parent.execute("rex_stop", { handle, remove: true });
+		assert.equal(malformed.isError, true);
+		assert.equal(readFileSync(run.snapshotPath(), "utf8"), "not-json\n", "a malformed snapshot is never discarded");
+		assert.equal(existsSync(run.dir), true);
+
+		// The same terminal path still finishes once the durable snapshot is valid.
+		writeFileSync(run.snapshotPath(), original);
+		const retried = await parent.execute("rex_stop", { handle, remove: true });
+		assert.equal(retried.isError, undefined, retried.content[0]?.text);
+		assert.equal(retried.details.runs[0].final, false);
+		assert.equal(retried.details.runs[0].finalization, "unconfirmed");
+		assert.equal(existsSync(run.dir), false);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
 test("send delivery modes produce the same inbox semantics through rex_send and the CLI", async () => {
 	const fixture = setup();
 	const parent = tools(fixture.env, fixture.dir);
