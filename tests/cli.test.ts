@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import { shellQuote } from "../src/shell.ts";
-import { inboxPath } from "../src/inbox.ts";
+import { inboxIndexes, inboxPath } from "../src/inbox.ts";
 import { runDir } from "../src/run-dir.ts";
-import { required, tempEnv, writeExecutable } from "./helpers.ts";
+import { required, restartFakeRex, tempEnv, writeExecutable } from "./helpers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cliPath = join(here, "..", "src", "cli.ts");
@@ -145,6 +145,48 @@ test("cli end to end: spawn, wait, logs, send, stop over a fake Rex server", asy
 		const after = await cli(fixture.env, ["list", "--all", "--json"]);
 		assert.deepEqual(JSON.parse(after.stdout), []);
 	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("cli reports a restarted server as gone and refuses to send into it", async () => {
+	const fixture = setup();
+	try {
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "first task"))).stdout);
+		assert.equal((await cli(fixture.env, ["wait", spawned.handle, "--for", "20s", "--json"])).code, 0);
+
+		await restartFakeRex(fixture.env);
+
+		const status = await cli(fixture.env, ["status", spawned.handle, "--json"]);
+		assert.equal(status.code, 0, status.stderr);
+		const parsed = JSON.parse(status.stdout);
+		assert.equal(parsed.state, "gone");
+		assert.equal(parsed.processState, "gone");
+		assert.equal(parsed.processExitCode, null, "a restart has no real exit code");
+		assert.equal(parsed.agentState, "idle", "the stale local turn status is still reported");
+		assert.match(parsed.detail, /restarted/);
+
+		const listed = JSON.parse((await cli(fixture.env, ["list", "--all", "--json"])).stdout);
+		assert.equal(listed.length, 1);
+		assert.equal(listed[0].state, "gone");
+		assert.equal(listed[0].processState, "gone");
+		assert.equal(listed[0].processExitCode, null);
+
+		// The documented `gone` outcome: wait does not poll and the CLI fails.
+		const wait = await cli(fixture.env, ["wait", spawned.handle, "--for", "20s", "--json"]);
+		assert.equal(wait.code, 1, `${wait.stdout}\n${wait.stderr}`);
+		const [waited] = JSON.parse(wait.stdout);
+		assert.equal(waited.outcome, "gone");
+		assert.equal(waited.state, "gone");
+		assert.equal(waited.processExitCode, null);
+
+		const inboxBefore = inboxIndexes(runDir(spawned.handle, fixture.env).dir);
+		const sent = await cli(fixture.env, ["send", spawned.handle, "into the void", "--json"]);
+		assert.equal(sent.code, 1, "a restarted run must never accept a message");
+		assert.match(sent.stderr, /is gone/);
+		assert.deepEqual(inboxIndexes(runDir(spawned.handle, fixture.env).dir), inboxBefore);
+	} finally {
+		// Removing the run directories makes the fake children exit on their own.
 		fixture.cleanup();
 	}
 });

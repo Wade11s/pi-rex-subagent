@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { CommandRunner, CommandRunOptions, CommandRunResult } from "../src/rex.ts";
 
 /** Narrow an optional artefact a test asserts on; absence fails loudly. */
@@ -87,4 +89,23 @@ export function writeExecutable(path: string, content: string): string {
 	writeFileSync(path, content, { mode: 0o755 });
 	chmodSync(path, 0o755);
 	return path;
+}
+
+/**
+ * Simulate a Rex server restart through the fake server's own switch: it keeps
+ * every session, window and block and reports a new instance id, as Rex 1.0 does.
+ */
+export async function restartFakeRex(env: NodeJS.ProcessEnv): Promise<void> {
+	const fixture = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-rex.mjs");
+	await new Promise<void>((resolve, reject) => {
+		const child = spawn(process.execPath, [fixture, "restart"], {
+			env: { ...process.env, ...env },
+			stdio: "ignore",
+		});
+		child.on("error", reject);
+		child.on("close", (code) => {
+			if (code === 0) resolve();
+			else reject(new Error(`fake Rex restart exited ${code}`));
+		});
+	});
 }
