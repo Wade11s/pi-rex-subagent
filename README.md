@@ -449,6 +449,13 @@ Nothing is written to the terminal from the extension, so the TUI is untouched.
 
 - **Nothing is suspended when Pi exits.** The Rex window keeps running; resume
   management does not exist because it is not needed.
+- **Rex never resumes a child Pi.** The launcher unsets Rex's Program Resume
+  token (`OSC7577_TOKEN`) before starting Pi, so the child reports no resume
+  command and Rex never saves it. After a Rex server restart the run's tab comes
+  back as a plain shell carrying the run's title — never a Pi without the child
+  extension or the spawn-time tool restrictions. A user-written `detect` trust
+  rule for `pi` can still resume the process; that is user configuration, not
+  something this package prevents.
 - **Nesting is refused.** A child sets `PI_REX_SUBAGENT_HANDLE`; spawning from
   inside it fails unless `--allow-nested` is passed.
 - **The agent's TUI is not attached.** It runs in its own tab; `open` asks a
