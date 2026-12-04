@@ -106,10 +106,16 @@ function outputText(result: CommandRunResult): string {
 /**
  * A target Rex could not find. The exit code comes first so a reworded message
  * cannot change a lifecycle decision; the text keeps older CLIs working.
+ *
+ * Callers only ask after a failed call, so a successful reply never arrives
+ * here. A negative code means no Rex answer exists at all — the command could
+ * not be spawned (ENOENT/EACCES), the runner aborted it, or it was killed — and
+ * its text may still say "no such file or directory"; reading that as a missing
+ * target would report a close that never happened as a success.
  */
 function targetNotFound(result: CommandRunResult): boolean {
 	if (result.code === EXIT_TARGET_NOT_FOUND) return true;
-	if (result.code === 0 || result.code === EXIT_SERVER_UNAVAILABLE) return false;
+	if (result.code < 0 || result.code === EXIT_SERVER_UNAVAILABLE) return false;
 	const text = outputText(result);
 	return text.includes("not found") || text.includes("no such");
 }

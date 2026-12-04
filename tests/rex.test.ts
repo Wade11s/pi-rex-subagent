@@ -220,6 +220,31 @@ test("closeWindow and killSession treat exit code 3 as already done", async () =
 	await closeWindow(location, "session:1", "window:1", textOnly);
 });
 
+test("a Rex process that never started is undetermined, never target-not-found", async () => {
+	// A spawn failure is code -1, and its message can read "no such file or
+	// directory": the text fallback must never turn that into a lifecycle fact.
+	const neverStarted = () =>
+		result({
+			code: -1,
+			stderr: "Error: spawn rex ENOENT\nENOENT: no such file or directory, posix_spawn 'rex'",
+		});
+
+	// The probe cannot claim the block is gone.
+	const probe = await probeBlock(location, "session:1", "block:1", fakeRunner(neverStarted));
+	assert.equal(probe.state, "unknown");
+	assert.match(probe.detail ?? "", /no such file or directory/);
+
+	// A close that never ran must never be reported as a success.
+	await assert.rejects(
+		() => closeWindow(location, "session:1", "window:1", fakeRunner(neverStarted)),
+		(error: unknown) => error instanceof RexError && error.code === -1,
+	);
+	await assert.rejects(
+		() => killSession(location, "session:1", fakeRunner(neverStarted)),
+		(error: unknown) => error instanceof RexError && error.code === -1,
+	);
+});
+
 test("closeWindow and killSession report exit code 4 as unavailable", async () => {
 	const timedOut = () => result({ code: 4, stderr: "Error: connecting to Rex server … timed out" });
 	await assert.rejects(
