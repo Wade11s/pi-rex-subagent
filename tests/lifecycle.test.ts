@@ -68,7 +68,8 @@ interface FakeSession {
 /** How the reply to a `rex window new` that already acted on the server is lost. */
 type LostReply = "timeout" | "unreadable" | "exit";
 
-const LOST_REPLY_KIND: Record<LostReply, RexFailureKind> = { timeout: "unavailable", unreadable: "invalid", exit: "failed" };
+// A client-side timeout and Rex's own exit code 4 both mean no server answered.
+const LOST_REPLY_KIND: Record<LostReply, RexFailureKind> = { timeout: "unavailable", unreadable: "invalid", exit: "unavailable" };
 
 /** What the real `rex` CLI prints when its own 5 s `--timeout` gives up. */
 const CLI_TIMEOUT: CommandRunResult = {
@@ -1348,6 +1349,51 @@ test("stopRun confirms via probe when the close command fails but the window is 
 		assert.equal(stopped.stopped, true);
 		assert.equal(stopped.removed, true);
 		assert.equal(existsSync(runDirFor("abc123", temp.env)), false);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("stopRun confirms a stop whose target Rex already forgot", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			// Rex answers with its stable "target not found", whatever the message says.
+			if (cmd[0] === "kill") return result({ code: 3, stderr: "Error: nothing to kill" });
+			return result({ code: 1, stderr: "unexpected" });
+		});
+		const stopped = await stopRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(stopped.stopped, true);
+		assert.equal(readRecord("abc123", temp.env)?.state, "stopped");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("stopRun stays unconfirmed while no server answers", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			// Exit code 4: the close and the confirming probe never reach a server.
+			return result({ code: 4, stderr: "Error: connecting to Rex server … timed out" });
+		});
+		const stopped = await stopRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(stopped.stopped, false);
+		assert.equal(stopped.removed, false);
+		assert.match(stopped.detail ?? "", /timed out/);
+		assert.equal(readRecord("abc123", temp.env)?.state, "running", "an unanswered server proves nothing");
 	} finally {
 		temp.cleanup();
 	}
