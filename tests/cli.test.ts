@@ -61,6 +61,26 @@ function cli(env: NodeJS.ProcessEnv, args: string[], timeoutMs = 30_000): Promis
 	});
 }
 
+/** Rewrite the fake server's state, as a Rex-side change would. */
+function editState(fixture: Env, change: (state: Record<string, any>) => void): void {
+	const state = JSON.parse(readFileSync(fixture.statePath, "utf8"));
+	change(state);
+	writeFileSync(fixture.statePath, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/** Kill any child the fake server started but can no longer close. */
+function killStatePids(fixture: Env): void {
+	if (!existsSync(fixture.statePath)) return;
+	const state = JSON.parse(readFileSync(fixture.statePath, "utf8"));
+	for (const pid of Object.values(state.pid ?? {}) as number[]) {
+		try {
+			process.kill(pid, "SIGTERM");
+		} catch {
+			// Already gone.
+		}
+	}
+}
+
 function spawnArgs(fixture: Env, name: string, prompt: string, extra: string[] = []): string[] {
 	return [
 		"spawn",
@@ -380,6 +400,58 @@ test("cli doctor reports the fake server", async () => {
 		assert.match(text.stdout, /rex\s+1\.0\.1/);
 		assert.match(text.stdout, /API revision 31/);
 		assert.match(text.stdout, /endpoint  unix:\/\/\/tmp\/fake-rex\.sock/);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("cli reports a run whose window Rex no longer has as gone through exit code 3", async () => {
+	const fixture = setup();
+	try {
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "one"))).stdout);
+		editState(fixture, (state) => {
+			state.sessions[0].windows = [];
+		});
+		// Exit code 3 alone carries the outcome: these words never say "not found".
+		const env = { ...fixture.env, FAKE_REX_REWORDED_ERRORS: "1" };
+		const status = await cli(env, ["status", spawned.handle, "--json"]);
+		assert.equal(status.code, 0, status.stderr);
+		const parsed = JSON.parse(status.stdout);
+		assert.equal(parsed.state, "gone");
+		assert.equal(parsed.processState, "gone");
+
+		const stopped = await cli(env, ["stop", spawned.handle, "--json"]);
+		assert.equal(stopped.code, 0, stopped.stderr);
+		assert.equal(JSON.parse(stopped.stdout)[0].stopped, true, "a target Rex already forgot is an idempotent success");
+	} finally {
+		killStatePids(fixture);
+		fixture.cleanup();
+	}
+});
+
+test("cli maps a Rex server that stopped answering to exit 3", async () => {
+	const fixture = setup();
+	try {
+		// whoami answers, so discovery succeeds; the JSON calls find no server.
+		const report = await cli({ ...fixture.env, FAKE_REX_DOWN: "1" }, ["doctor", "--json"]);
+		assert.equal(report.code, 3, report.stderr);
+		assert.match(report.stderr, /no Rex server is running/);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("cli open never picks a Rex app whose connection is lost", async () => {
+	const fixture = setup();
+	try {
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "one"))).stdout);
+		editState(fixture, (state) => {
+			state.clients = [{ client_id: "client:app", connection_state: "lost", info: { kind: "app", label: "Fake Rex" } }];
+		});
+		const opened = await cli(fixture.env, ["open", spawned.handle, "--json"]);
+		assert.equal(opened.code, 1, opened.stderr);
+		assert.match(opened.stderr, /no Rex app is connected/);
+		await cli(fixture.env, ["stop", spawned.handle, "--remove", "--json"]);
 	} finally {
 		fixture.cleanup();
 	}
