@@ -459,6 +459,7 @@ test("cli doctor reports the fake server", async () => {
 		assert.deepEqual(parsed.apps, ["Fake Rex"]);
 		assert.equal(parsed.rexVersion, "1.0.1");
 		assert.equal(parsed.apiRevision, 31);
+		assert.equal(parsed.version, "1.0.1", "the legacy alias stays in the JSON field set");
 		assert.equal(parsed.setup.status, "missing");
 		assert.equal(existsSync(join(fixture.dir, "agent", "bin", "rex-subagent")), false, "doctor must not modify the installation");
 
@@ -467,6 +468,8 @@ test("cli doctor reports the fake server", async () => {
 		assert.match(text.stdout, /rex\s+1\.0\.1/);
 		assert.match(text.stdout, /API revision 31/);
 		assert.match(text.stdout, /endpoint  unix:\/\/\/tmp\/fake-rex\.sock/);
+		assert.equal(text.stdout.match(/1\.0\.1/g)?.length, 1, "the Rex version is reported once, not twice");
+		assert.doesNotMatch(text.stdout, /^version\s/m, "no second version line");
 	} finally {
 		fixture.cleanup();
 	}

@@ -871,6 +871,7 @@ export interface DoctorReport {
 	hostId: string;
 	/** `version` predates these fields and keeps its meaning for automation. */
 	version?: string;
+	/** The canonical name for the same value; `version` is the legacy alias. */
 	rexVersion?: string;
 	apiRevision?: number;
 	sessions: number;
@@ -889,6 +890,8 @@ export async function doctor(deps: Deps = {}): Promise<DoctorReport> {
 	return {
 		endpoint: location.endpoint,
 		hostId: location.hostId,
+		// One value, two keys: `rexVersion` is the canonical name and `version` is
+		// the legacy alias, kept so existing automation keeps reading it.
 		version: location.version,
 		rexVersion: location.version,
 		apiRevision: location.apiRevision,
