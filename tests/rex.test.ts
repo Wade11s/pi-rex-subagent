@@ -44,6 +44,18 @@ test("discoverRex reads the local endpoint", async () => {
 	assert.deepEqual(runner.calls[0].args, ["whoami", "--json"]);
 });
 
+test("discoverRex reads the server instance id", async () => {
+	const runner = fakeRunner(() => whoami({ instance_id: "instance:1" }));
+	const found = await discoverRex(runner, {});
+	assert.equal(found.instanceId, "instance:1");
+});
+
+test("discoverRex accepts a server that reports no instance id", async () => {
+	const runner = fakeRunner(() => whoami());
+	const found = await discoverRex(runner, {});
+	assert.equal(found.instanceId, undefined);
+});
+
 test("discoverRex refuses a non-local endpoint", async () => {
 	const runner = fakeRunner(() => whoami({ endpoint: "tcp://10.0.0.5:7777" }));
 	await assert.rejects(() => discoverRex(runner, {}), (error: unknown) => {
@@ -70,6 +82,36 @@ test("validateRex rejects a replaced server", async () => {
 		assert.equal(error.kind, "stale");
 		return true;
 	});
+});
+
+test("validateRex reports a restarted server distinctly from a replaced one", async () => {
+	const pinned = { ...location, instanceId: "instance:1" };
+	const restarted = fakeRunner(() => whoami({ instance_id: "instance:2" }));
+	await assert.rejects(() => validateRex(pinned, restarted), (error: unknown) => {
+		assert.ok(error instanceof RexError);
+		assert.equal(error.kind, "restarted");
+		assert.match(error.message, /restarted/);
+		return true;
+	});
+	// A changed server is still stale, even when its instance also differs.
+	const replaced = fakeRunner(() => whoami({ host_id: "host-2", instance_id: "instance:2" }));
+	await assert.rejects(() => validateRex(pinned, replaced), (error: unknown) => {
+		assert.ok(error instanceof RexError);
+		assert.equal(error.kind, "stale");
+		return true;
+	});
+});
+
+test("validateRex keeps an unpinned run working against a new instance", async () => {
+	// An older record, or a server that never reported an instance: no pin, no restart.
+	const runner = fakeRunner(() => whoami({ instance_id: "instance:2" }));
+	assert.deepEqual(await validateRex(location, runner), location);
+});
+
+test("validateRex accepts a server that stopped reporting an instance id", async () => {
+	const pinned = { ...location, instanceId: "instance:1" };
+	const runner = fakeRunner(() => whoami());
+	assert.deepEqual(await validateRex(pinned, runner), pinned);
 });
 
 test("createSession starts the supervisor without a shell", async () => {

@@ -16,6 +16,7 @@ const state = existsSync(statePath)
 			clients: [{ client_id: "client:app", info: { kind: "app", label: "Fake Rex" } }],
 			blocks: {},
 			pid: {},
+			instanceId: "instance:fake-1",
 		};
 
 function save() {
@@ -91,7 +92,20 @@ if (process.env.FAKE_REX_FAIL === "1" && command !== "whoami") {
 }
 
 if (command === "whoami") {
-	emit({ endpoint: "unix:///tmp/fake-rex.sock", host_id: "host-fake", account: "tester", rex_version: "fake-1", pid: process.pid });
+	emit({
+		endpoint: process.env.FAKE_REX_ENDPOINT ?? "unix:///tmp/fake-rex.sock",
+		host_id: "host-fake",
+		account: "tester",
+		rex_version: "fake-1",
+		pid: process.pid,
+		// A restart keeps endpoint, host and every session, and changes only this.
+		instance_id: state.instanceId ?? "instance:fake-1",
+	});
+} else if (command === "restart") {
+	// Test-only switch: simulate a server restart, as Rex 1.0 restores it.
+	state.instanceId = id("instance");
+	save();
+	emit({ instance_id: state.instanceId });
 } else if (command === "ls") {
 	emit({ sessions: state.sessions.map(({ session_id, label }) => ({ session_id, label })) });
 } else if (command === "new") {

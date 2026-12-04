@@ -71,6 +71,15 @@ test("parseRecord keeps optional model fields", () => {
 	assert.equal(parsed?.thinking, "high");
 });
 
+test("parseRecord keeps an optional pinned server instance", () => {
+	const pinned = parseRecord({ ...baseRecord, rex: { ...baseRecord.rex, instanceId: "instance:1" } });
+	assert.equal(pinned?.rex.instanceId, "instance:1");
+	// A record written before the pin, or by a server without an instance id.
+	const unpinned = parseRecord(baseRecord);
+	assert.ok(unpinned);
+	assert.equal(unpinned.rex.instanceId, undefined);
+});
+
 test("parseStatus validates shape", () => {
 	assert.deepEqual(parseStatus({ state: "idle", turn: 2, lastExit: 0, updatedAt: "x" }), {
 		state: "idle",
@@ -494,6 +503,16 @@ test("observeRun prefers a dead process over stale status claims", () => {
 		processState: "exited",
 		processExitCode: 0,
 	});
+	// A restarted server proves the process behind the restored tab cannot be the
+	// child: terminal, above any stale busy/idle status and below missing, and
+	// never carrying an exit code it does not have.
+	for (const status of [busy, idle, undefined]) {
+		assert.deepEqual(observeRun(baseRecord, status, { state: "restarted" }), {
+			state: "gone",
+			processState: "gone",
+			processExitCode: null,
+		});
+	}
 });
 
 test("observeRun without a probe trusts local state only", () => {

@@ -27,6 +27,9 @@ import { defaultRunner, RexError, type CommandRunner, type CommandRunResult, typ
 import { fakeRunner, json, rexCommand, result, tempEnv, writeExecutable } from "./helpers.ts";
 
 const WHOAMI = { endpoint: "unix:///tmp/rex.sock", host_id: "host-1", account: "me", rex_version: "1" };
+const PINNED_INSTANCE = "instance:1";
+/** The same endpoint and host after a restart, as Rex 1.0 restores them. */
+const RESTARTED_WHOAMI = { ...WHOAMI, instance_id: "instance:2" };
 
 function baseRecord(overrides: Partial<RunRecord> = {}): RunRecord {
 	return {
@@ -160,12 +163,12 @@ function statefulSpawnFixture(): StatefulSpawnFixture {
 	};
 }
 
-function spawnFixture(sessions: { session_id: string; label: string }[] = []): SpawnFixture {
+function spawnFixture(sessions: { session_id: string; label: string }[] = [], whoami: Record<string, unknown> = WHOAMI): SpawnFixture {
 	const temp = tempEnv();
 	writeExecutable(join(temp.dir, "bin", "pi"), "#!/bin/sh\nexit 0\n");
 	const runner = fakeRunner((command, args) => {
 		const cmd = rexCommand(args);
-		if (cmd[0] === "whoami") return json(WHOAMI);
+		if (cmd[0] === "whoami") return json(whoami);
 		if (cmd[0] === "ls") return json({ sessions });
 		if (cmd[0] === "new") {
 			return json({ session_id: "session:new", initial_windows: [{ window_id: "window:new", block_ids: ["block:new"] }] });
@@ -301,6 +304,27 @@ test("spawnRun creates a session, stages metadata and queues the prompt", async 
 		assert.ok(newCall.includes("--shell=none"));
 		assert.equal(newCall[newCall.indexOf("--window") + 1], "alpha — grok", "the tab title carries the model");
 		assert.deepEqual(newCall.slice(newCall.indexOf("--")), ["--", "/bin/sh", join(run.dir, "child.sh")]);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("spawnRun pins the server instance that launched the run", async () => {
+	const fixture = spawnFixture([], { ...WHOAMI, instance_id: PINNED_INSTANCE });
+	try {
+		const spawned = await spawnRun({ name: "alpha", cwd: fixture.dir, prompts: ["x"], files: [] }, { runner: fixture.runner, env: fixture.env });
+		assert.equal(readRecord(spawned.handle, fixture.env)?.rex.instanceId, PINNED_INSTANCE);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("spawnRun records no pin when the server reports no instance", async () => {
+	const fixture = spawnFixture();
+	try {
+		const spawned = await spawnRun({ name: "alpha", cwd: fixture.dir, prompts: ["x"], files: [] }, { runner: fixture.runner, env: fixture.env });
+		const raw = JSON.parse(readFileSync(join(runDir(spawned.handle, fixture.env).dir, "metadata.json"), "utf8"));
+		assert.ok(!Object.hasOwn(raw.rex, "instanceId"), "an older server must not be given a pin it never reported");
 	} finally {
 		fixture.cleanup();
 	}
@@ -602,6 +626,76 @@ test("describeRun reports a missing window as gone and never as exited", async (
 			return result({ code: 1, stderr: 'block target "block:1" not found' });
 		});
 		assert.equal((await describeRun("abc123", { runner, env: temp.env })).state, "gone");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("describeRun reports a restarted server as gone without probing the block", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		// A restored tab still reports the last turn; the process behind it is gone.
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		const view = await describeRun("abc123", { runner, env: temp.env });
+		assert.equal(view.state, "gone");
+		assert.equal(view.processState, "gone");
+		assert.equal(view.processExitCode, null, "a restart has no real exit code to report");
+		assert.match(view.detail ?? "", /restarted/i);
+		assert.equal(view.agentState, "busy", "the stale local status is still reported as the turn axis");
+		assert.ok(
+			!runner.calls.some((call) => rexCommand(call.args)[0] === "block"),
+			"a restarted run costs no block probe",
+		);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("an unpinned record keeps probing normally against a restarted server", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		const view = await describeRun("abc123", { runner, env: temp.env });
+		assert.equal(view.state, "busy");
+		assert.equal(view.processState, "running");
+		assert.equal(view.detail, undefined);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("waitRuns resolves a restarted run as gone at once", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		const started = Date.now();
+		const [gone] = await waitRuns(["abc123"], { timeoutMs: 10_000, pollMs: 50 }, { runner, env: temp.env });
+		assert.equal(gone.outcome, "gone");
+		assert.equal(gone.state, "gone");
+		assert.equal(gone.processExitCode, null);
+		assert.ok(Date.now() - started < 1000, "a restart is terminal for that instance, so wait does not poll");
 	} finally {
 		temp.cleanup();
 	}
@@ -1115,6 +1209,24 @@ test("sendMessage refuses runs that can never consume the message", async () => 
 		assert.deepEqual(inboxIndexes(runDir("gone9", temp.env).dir), []);
 		assert.deepEqual(inboxIndexes(runDir("dead9", temp.env).dir), []);
 		assert.deepEqual(inboxIndexes(runDir("stop9", temp.env).dir), []);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("sendMessage refuses a restarted run and queues nothing", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		await assert.rejects(() => sendMessage("abc123", "hello", {}, { runner, env: temp.env }), /is gone/);
+		assert.deepEqual(inboxIndexes(runDir("abc123", temp.env).dir), [], "nothing may be queued into an inbox nothing drains");
 	} finally {
 		temp.cleanup();
 	}
