@@ -1,4 +1,11 @@
 import { spawn } from "node:child_process";
+import type { ProbeState } from "./record.ts";
+
+/**
+ * The probe outcome vocabulary is declared once, in the record schema, so an
+ * outcome added for the adapter cannot be missed by the state machine.
+ */
+export type { ProbeState };
 
 export interface CommandRunOptions {
 	cwd?: string;
@@ -89,7 +96,48 @@ export const defaultRunner: CommandRunner = {
 	},
 };
 
-export type RexFailureKind = "unavailable" | "invalid" | "failed" | "stale";
+export type RexFailureKind = "unavailable" | "invalid" | "failed" | "stale" | "restarted";
+
+/**
+ * Rex's stable exit codes (verified on Rex Server 1.0.1 and preview.25): a
+ * target that is not found exits 3, and a server that does not answer exits 4.
+ * They decide an outcome; the English message is only a fallback.
+ */
+const EXIT_TARGET_NOT_FOUND = 3;
+const EXIT_SERVER_UNAVAILABLE = 4;
+
+function outputText(result: CommandRunResult): string {
+	return `${result.stderr}\n${result.stdout}`.toLowerCase();
+}
+
+/**
+ * A target Rex could not find. The exit code comes first so a reworded message
+ * cannot change a lifecycle decision; the text keeps older CLIs working.
+ *
+ * Callers only ask after a failed call, so a successful reply never arrives
+ * here. A negative code means no Rex answer exists at all — the command could
+ * not be spawned (ENOENT/EACCES), the runner aborted it, or it was killed — and
+ * its text may still say "no such file or directory"; reading that as a missing
+ * target would report a close that never happened as a success.
+ */
+function targetNotFound(result: CommandRunResult): boolean {
+	if (result.code === EXIT_TARGET_NOT_FOUND) return true;
+	if (result.code < 0 || result.code === EXIT_SERVER_UNAVAILABLE) return false;
+	const text = outputText(result);
+	return text.includes("not found") || text.includes("no such");
+}
+
+/** No server answered: Rex's exit code 4, or its own client-side timeout. */
+function serverUnavailable(result: CommandRunResult): boolean {
+	return result.timedOut || result.code === EXIT_SERVER_UNAVAILABLE;
+}
+
+/** Classify a failed Rex call so callers act on the kind, never on the message. */
+function rexFailure(description: string, result: CommandRunResult): RexError {
+	const detail = result.stderr.trim() || result.stdout.trim() || (result.timedOut ? "timed out" : `exit ${result.code}`);
+	const kind: RexFailureKind = serverUnavailable(result) ? "unavailable" : "failed";
+	return new RexError(kind, `rex ${description} failed: ${detail}`, result.code);
+}
 
 export class RexError extends Error {
 	readonly kind: RexFailureKind;
@@ -106,8 +154,13 @@ export class RexError extends Error {
 export interface RexLocation {
 	endpoint: string;
 	hostId: string;
+	/** The server instance that launched a run; a different one means it restarted. */
+	instanceId?: string;
 	account?: string;
+	/** The server's `rex_version`, as `whoami` reports it. */
 	version?: string;
+	/** The server's `api_revision`; `doctor` reports it so a user can compare baselines. */
+	apiRevision?: number;
 	pid?: number;
 }
 
@@ -172,10 +225,7 @@ async function rexJson(
 ): Promise<unknown> {
 	const result = await runRex(location, args, runner);
 	if (result.timedOut) throw new RexError("unavailable", `rex ${description} timed out`, result.code);
-	if (result.code !== 0) {
-		const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
-		throw new RexError("failed", `rex ${description} failed: ${detail}`, result.code);
-	}
+	if (result.code !== 0) throw rexFailure(description, result);
 	const parsed = parseJson(result.stdout);
 	if (parsed === undefined) throw new RexError("invalid", `rex ${description} returned unparsable JSON`);
 	return parsed;
@@ -207,16 +257,28 @@ export async function discoverRex(
 	return {
 		endpoint,
 		hostId,
+		instanceId: stringField(parsed, "instance_id"),
 		account: stringField(parsed, "account"),
 		version: stringField(parsed, "rex_version"),
+		apiRevision: numberField(parsed, "api_revision"),
 		pid: numberField(parsed, "pid"),
 	};
 }
 
 /** Verify a pinned location still exists before acting on stored resources. */
+export interface ValidateRexOptions {
+	/**
+	 * Stop must still close a tab that Rex restored after a restart. It accepts
+	 * the same endpoint and host with a different instance, while a changed
+	 * endpoint or host stays stale exactly as for every other caller.
+	 */
+	tolerateRestart?: boolean;
+}
+
 export async function validateRex(
 	location: RexLocation,
 	runner: CommandRunner = defaultRunner,
+	options: ValidateRexOptions = {},
 ): Promise<RexLocation> {
 	const parsed = asRecord(await rexJson(location, ["whoami", "--json"], runner, "whoami"));
 	const endpoint = stringField(parsed, "endpoint");
@@ -224,6 +286,15 @@ export async function validateRex(
 	if (!endpoint || !hostId) throw new RexError("invalid", "rex whoami did not report an endpoint and host_id");
 	if (endpoint !== location.endpoint || hostId !== location.hostId) {
 		throw new RexError("stale", `Rex server changed (${endpoint} / ${hostId}); the run cannot be managed`);
+	}
+	// A restart restores the same endpoint and host with a new instance. Only a
+	// run that pinned an instance can tell; a missing instance keeps today's rule.
+	const instanceId = stringField(parsed, "instance_id");
+	if (location.instanceId && instanceId && instanceId !== location.instanceId && !options.tolerateRestart) {
+		throw new RexError(
+			"restarted",
+			`Rex server restarted since this run launched (instance ${instanceId}, run pinned ${location.instanceId}); the child process ended with the old server`,
+		);
 	}
 	return location;
 }
@@ -368,8 +439,6 @@ export async function listWindows(
 	return result;
 }
 
-export type ProbeState = "running" | "exited" | "missing" | "unknown";
-
 export interface ProbeResult {
 	state: ProbeState;
 	exitCode?: number;
@@ -390,8 +459,8 @@ export async function probeBlock(
 	const result = await runRex(location, ["block", "call", "-s", sessionId, "-b", blockId, "process"], runner);
 	if (result.timedOut) return { state: "unknown", detail: "rex probe timed out" };
 	if (result.code !== 0) {
-		const text = `${result.stderr}\n${result.stdout}`.toLowerCase();
-		if (text.includes("not found") || text.includes("no such")) return { state: "missing" };
+		if (targetNotFound(result)) return { state: "missing" };
+		// Anything else, exit code 4 included, leaves the process undetermined.
 		return { state: "unknown", detail: result.stderr.trim() || `probe exit ${result.code}` };
 	}
 	const parsed = asRecord(parseJson(result.stdout));
@@ -413,9 +482,9 @@ export async function closeWindow(
 ): Promise<void> {
 	const result = await runRex(location, ["window", "close", "-s", sessionId, windowId], runner);
 	if (result.code !== 0) {
-		const text = `${result.stderr}\n${result.stdout}`.toLowerCase();
-		if (text.includes("not found") || text.includes("no such")) return;
-		throw new RexError("failed", `rex window close failed: ${result.stderr.trim() || `exit ${result.code}`}`, result.code);
+		// A window that is already gone is the outcome a close wants: idempotent success.
+		if (targetNotFound(result)) return;
+		throw rexFailure("window close", result);
 	}
 }
 
@@ -426,9 +495,9 @@ export async function killSession(
 ): Promise<void> {
 	const result = await runRex(location, ["kill", sessionId], runner);
 	if (result.code !== 0) {
-		const text = `${result.stderr}\n${result.stdout}`.toLowerCase();
-		if (text.includes("not found") || text.includes("no such")) return;
-		throw new RexError("failed", `rex kill failed: ${result.stderr.trim() || `exit ${result.code}`}`, result.code);
+		// A session that is already gone is the outcome a kill wants: idempotent success.
+		if (targetNotFound(result)) return;
+		throw rexFailure("kill", result);
 	}
 }
 
@@ -445,6 +514,9 @@ export async function listApps(
 		const clientId = stringField(record, "client_id");
 		const info = asRecord(record?.info);
 		if (!clientId || !info || stringField(info, "kind") !== "app") continue;
+		// Rex keeps a client whose connection dropped for up to a minute and marks
+		// it lost; asking it to show a run would point the user at a dead app.
+		if (stringField(record, "connection_state") === "lost") continue;
 		apps.push({ clientId, label: stringField(info, "label") ?? clientId });
 	}
 	return apps;
@@ -461,22 +533,7 @@ export async function selectSession(
 	args.push("session.select", `session_id=${sessionId}`);
 	if (windowId) args.push(`window_id=${windowId}`);
 	const result = await runRex(location, args, runner);
-	if (result.code !== 0) {
-		throw new RexError("failed", `rex session.select failed: ${result.stderr.trim() || `exit ${result.code}`}`, result.code);
-	}
-}
-
-/** Resolve the window that holds a block, used to remember the parent tab. */
-export async function inspectBlock(
-	location: RexLocation,
-	sessionId: string,
-	blockId: string,
-	runner: CommandRunner = defaultRunner,
-): Promise<string | undefined> {
-	const parsed = asRecord(
-		await rexJson(location, ["block", "inspect", "-s", sessionId, blockId, "--json"], runner, "block inspect"),
-	);
-	return stringField(asRecord(parsed?.block), "window_id");
+	if (result.code !== 0) throw rexFailure("session.select", result);
 }
 
 export interface ProgramStatusRecord {

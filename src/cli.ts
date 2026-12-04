@@ -280,7 +280,7 @@ async function commandDoctor(values: Record<string, unknown>): Promise<number> {
 	else {
 		process.stdout.write(`endpoint  ${report.endpoint}\n`);
 		process.stdout.write(`host      ${report.hostId}\n`);
-		process.stdout.write(`version   ${report.version ?? "-"}\n`);
+		process.stdout.write(`rex       ${report.rexVersion ?? "-"} (API revision ${report.apiRevision ?? "-"})\n`);
 		process.stdout.write(`sessions  ${report.sessions}\n`);
 		process.stdout.write(`apps      ${report.apps.join(", ") || "none connected"}\n`);
 		process.stdout.write(`runs      ${report.runs}\n`);
@@ -434,7 +434,10 @@ try {
 		process.exitCode = error.kind === "unavailable" ? 3 : 1;
 	} else if (error instanceof LifecycleError) {
 		process.stderr.write(`${error.message}\n`);
-		process.exitCode = 1;
+		// A lifecycle command that failed because Rex could not be reached speaks
+		// the same exit code as one that failed inside the adapter, so callers do
+		// not have to know which stage of a command validated the server.
+		process.exitCode = error.kind === "unavailable" ? 3 : 1;
 	} else {
 		process.stderr.write(`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
 		process.exitCode = 1;

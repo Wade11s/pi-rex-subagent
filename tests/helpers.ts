@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { CommandRunner, CommandRunOptions, CommandRunResult } from "../src/rex.ts";
 
 /** Narrow an optional artefact a test asserts on; absence fails loudly. */
@@ -87,4 +89,51 @@ export function writeExecutable(path: string, content: string): string {
 	writeFileSync(path, content, { mode: 0o755 });
 	chmodSync(path, 0o755);
 	return path;
+}
+
+/** A hung fixture must fail the suite instead of hanging it. */
+const FAKE_REX_RESTART_TIMEOUT_MS = 15_000;
+
+/**
+ * Simulate a Rex server restart through the fake server's own switch: it keeps
+ * every session, window and block and reports a new instance id, as Rex 1.0 does.
+ *
+ * Bounded and never silent: a fixture that hangs or exits non-zero fails with
+ * what it printed, so a broken restart cannot hang the whole suite.
+ */
+export async function restartFakeRex(env: NodeJS.ProcessEnv): Promise<void> {
+	const fixture = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-rex.mjs");
+	await new Promise<void>((resolve, reject) => {
+		const child = spawn(process.execPath, [fixture, "restart"], {
+			env: { ...process.env, ...env },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let stdout = "";
+		let stderr = "";
+		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const output = (): string => stderr.trim() || stdout.trim() || "no output";
+		const finish = (error?: Error): void => {
+			if (settled) return;
+			settled = true;
+			if (timer) clearTimeout(timer);
+			if (error) reject(error);
+			else resolve();
+		};
+		timer = setTimeout(() => {
+			child.kill("SIGKILL");
+			finish(new Error(`fake Rex restart timed out after ${FAKE_REX_RESTART_TIMEOUT_MS} ms: ${output()}`));
+		}, FAKE_REX_RESTART_TIMEOUT_MS);
+		child.stdout?.on("data", (chunk: Buffer | string) => {
+			stdout += chunk.toString();
+		});
+		child.stderr?.on("data", (chunk: Buffer | string) => {
+			stderr += chunk.toString();
+		});
+		child.on("error", (error: Error) => finish(new Error(`fake Rex restart failed to start: ${error.message}`)));
+		child.on("close", (code) => {
+			if (code === 0) finish();
+			else finish(new Error(`fake Rex restart exited ${code}: ${output()}`));
+		});
+	});
 }

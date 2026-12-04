@@ -7,13 +7,13 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
 import { registerAccountingTools } from "../src/accounting-tools.ts";
-import { inboxPath } from "../src/inbox.ts";
+import { inboxIndexes, inboxPath } from "../src/inbox.ts";
 import { registerInspectionTools } from "../src/inspection-tools.ts";
 import { listRecords, writeRecord, type RunRecord } from "../src/record.ts";
 import { runDir } from "../src/run-dir.ts";
 import { registerSendTool } from "../src/send-tool.ts";
 import { shellQuote } from "../src/shell.ts";
-import { required, tempEnv, writeExecutable } from "./helpers.ts";
+import { required, restartFakeRex, tempEnv, writeExecutable } from "./helpers.ts";
 
 /**
  * The public contract shared by the `rex-subagent` CLI and the registered Pi
@@ -59,7 +59,7 @@ interface CliResult {
 }
 
 /** A fake Rex server plus a fake child Pi, reached through PATH like a real parent. */
-function setup(parentSessionId = "parent-1"): Fixture {
+function setup(parentSessionId = "parent-1", options: { endpoint?: string } = {}): Fixture {
 	const temp = tempEnv();
 	const statePath = join(temp.dir, "rex-state.json");
 	writeExecutable(
@@ -71,11 +71,22 @@ function setup(parentSessionId = "parent-1"): Fixture {
 		`#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(join(here, "fixtures", "fake-pi-tui.mjs"))} "$@"\n`,
 	);
 	temp.env.FAKE_REX_STATE = statePath;
+	// A test that needs its own server identity gives its fixture its own endpoint,
+	// so ADR-0010's validation cache never answers for another fixture's server.
+	temp.env.FAKE_REX_ENDPOINT = options.endpoint ?? "unix:///tmp/fake-rex.sock";
 	temp.env.PI_SESSION_ID = parentSessionId;
 
 	// The real lifecycle spawns `rex` with the process environment, so the tool
 	// harness and the CLI subprocess must see the same fixture through both.
-	const keys = ["PATH", "HOME", "PI_CODING_AGENT_DIR", "FAKE_REX_STATE", "PI_SESSION_ID", "PI_REX_SUBAGENT_HANDLE"] as const;
+	const keys = [
+		"PATH",
+		"HOME",
+		"PI_CODING_AGENT_DIR",
+		"FAKE_REX_STATE",
+		"FAKE_REX_ENDPOINT",
+		"PI_SESSION_ID",
+		"PI_REX_SUBAGENT_HANDLE",
+	] as const;
 	const previous = new Map<string, string | undefined>();
 	for (const key of keys) {
 		previous.set(key, process.env[key]);
@@ -369,6 +380,127 @@ test("list, status and transcript tool details match the canonical CLI JSON for 
 		assert.equal(smallest.isError, undefined);
 		assert.equal(smallest.details.text, "fake answer\n");
 		assert.deepEqual(smallest.details.messages, [{ role: "assistant", turn: 1, text: "fake answer" }]);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("a restarted server reads as gone through both surfaces and refuses messages", async () => {
+	// A unique endpoint keeps an earlier fixture's cached validation out of this one.
+	const fixture = setup("parent-1", { endpoint: `unix:///tmp/fake-rex-restart-${process.pid}.sock` });
+	const parent = tools(fixture.env, fixture.dir);
+	try {
+		await parent.start();
+		const spawned = await parent.execute("rex_spawn", { prompt: "work", name: "restart" });
+		const handle = spawnedHandle(spawned);
+		await waitForStatus(fixture.env, handle, "idle");
+
+		await restartFakeRex(fixture.env);
+
+		// Inspection publishes the same gone view and restart detail as CLI JSON.
+		const status = await parent.execute("rex_status", { handle });
+		assert.equal(status.isError, undefined, status.content[0]?.text);
+		assert.equal(status.details.state, "gone");
+		assert.equal(status.details.processState, "gone");
+		assert.equal(status.details.processExitCode, null);
+		assert.match(status.details.detail, /restarted/);
+		const cliStatus = await cli(fixture.env, ["status", handle, "--json"]);
+		assert.equal(cliStatus.code, 0, cliStatus.stderr);
+		assert.deepEqual(status.details, JSON.parse(cliStatus.stdout));
+
+		const list = await parent.execute("rex_list", { all: true });
+		assert.equal(list.isError, undefined);
+		const cliList = await cli(fixture.env, ["list", "--all", "--json"]);
+		assert.equal(cliList.code, 0, cliList.stderr);
+		assert.deepEqual(list.details, JSON.parse(cliList.stdout));
+		for (const entry of list.details) assert.equal(entry.state, "gone");
+
+		// The tool wait resolves the terminal gone outcome; the CLI wait exits 1.
+		const waited = await parent.execute("rex_wait", { handles: [handle], timeoutMs: 20_000 });
+		assert.equal(waited.isError, undefined, waited.content[0]?.text);
+		const [outcome] = JSON.parse(waited.content[0]?.text ?? "").outcomes;
+		assert.equal(outcome.outcome, "gone");
+		assert.equal(outcome.state, "gone");
+		assert.equal(outcome.processExitCode, null);
+		assert.match(outcome.detail, /restarted/, "rex_wait alone explains the gone run");
+		const cliWait = await cli(fixture.env, ["wait", handle, "--for", "20s", "--json"]);
+		assert.equal(cliWait.code, 1, `${cliWait.stdout}\n${cliWait.stderr}`);
+		assert.deepEqual(outcome, JSON.parse(cliWait.stdout)[0]);
+
+		// Neither surface may queue into the restored tab's inbox.
+		const inboxBefore = inboxIndexes(runDir(handle, fixture.env).dir);
+		const sent = await parent.execute("rex_send", { handle, message: "into the void" });
+		assert.equal(sent.isError, true);
+		assert.match(sent.content[0]?.text ?? "", /is gone/);
+		assert.deepEqual(inboxIndexes(runDir(handle, fixture.env).dir), inboxBefore);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("rex_stop collects a restarted child's last snapshot as unconfirmed and removes it", async () => {
+	// A unique endpoint keeps an earlier fixture's cached validation out of this one.
+	const fixture = setup("parent-1", { endpoint: `unix:///tmp/fake-rex-restart-stop-${process.pid}.sock` });
+	const parent = tools(fixture.env, fixture.dir, "parent-1", { finalizationTimeoutMs: 100 });
+	try {
+		await parent.start();
+		const spawned = await parent.execute("rex_spawn", {
+			prompt: "work",
+			name: "restart-stop",
+			extraEnv: { FAKE_PI_STOP: "ignore" },
+		});
+		const handle = spawnedHandle(spawned);
+		await waitForStatus(fixture.env, handle, "idle");
+		const run = runDir(handle, fixture.env);
+		const durable = JSON.parse(readFileSync(run.snapshotPath(), "utf8"));
+		assert.equal(durable.final, false, "the child has not published a final snapshot");
+
+		// Warm the read-path validation cache with the old instance before restart.
+		const before = await parent.execute("rex_status", { handle });
+		assert.equal(before.details.processState, "running");
+
+		await restartFakeRex(fixture.env);
+
+		const stopped = await parent.execute("rex_stop", { handle, remove: true });
+		assert.equal(stopped.isError, undefined, stopped.content[0]?.text);
+		assert.equal(stopped.details.runs[0].final, false);
+		assert.equal(stopped.details.runs[0].finalization, "unconfirmed");
+		assert.deepEqual(stopped.usage, durable.usage, "the durable non-final snapshot is collected without an invented delta");
+		assert.equal(existsSync(run.dir), false, "records are removed after the terminal observation");
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("rex_stop leaves a malformed restarted snapshot untouched", async () => {
+	const fixture = setup("parent-1", { endpoint: `unix:///tmp/fake-rex-restart-malformed-${process.pid}.sock` });
+	const parent = tools(fixture.env, fixture.dir, "parent-1", { finalizationTimeoutMs: 100 });
+	try {
+		await parent.start();
+		const spawned = await parent.execute("rex_spawn", {
+			prompt: "work",
+			name: "restart-malformed",
+			extraEnv: { FAKE_PI_STOP: "ignore" },
+		});
+		const handle = spawnedHandle(spawned);
+		await waitForStatus(fixture.env, handle, "idle");
+		await restartFakeRex(fixture.env);
+
+		const run = runDir(handle, fixture.env);
+		const original = readFileSync(run.snapshotPath(), "utf8");
+		writeFileSync(run.snapshotPath(), "not-json\n");
+		const malformed = await parent.execute("rex_stop", { handle, remove: true });
+		assert.equal(malformed.isError, true);
+		assert.equal(readFileSync(run.snapshotPath(), "utf8"), "not-json\n", "a malformed snapshot is never discarded");
+		assert.equal(existsSync(run.dir), true);
+
+		// The same terminal path still finishes once the durable snapshot is valid.
+		writeFileSync(run.snapshotPath(), original);
+		const retried = await parent.execute("rex_stop", { handle, remove: true });
+		assert.equal(retried.isError, undefined, retried.content[0]?.text);
+		assert.equal(retried.details.runs[0].final, false);
+		assert.equal(retried.details.runs[0].finalization, "unconfirmed");
+		assert.equal(existsSync(run.dir), false);
 	} finally {
 		fixture.cleanup();
 	}

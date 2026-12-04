@@ -3,11 +3,18 @@ import test from "node:test";
 import { rmSync } from "node:fs";
 import { spawnRun } from "../src/launch.ts";
 import { describeRun, listRuns, readTranscript, sendMessage, stopRun, waitRuns } from "../src/lifecycle.ts";
-import { discoverRex, listWindows, readProgramStatus } from "../src/rex.ts";
+import { defaultRunner, discoverRex, listWindows, readProgramStatus, rexArgs } from "../src/rex.ts";
 import { runDirFor } from "../src/record.ts";
 
 // Opt-in smoke test against the real local Rex server and a real Pi child TUI.
 // Run with: REX_SUBAGENT_LIVE=1 npm run test:live
+//
+// Deliberate omission: nothing here restarts the Rex server. A live restart
+// would end every tab the person running the test has open, so the restart
+// verdict (`gone` with the restart detail, no exit code) is proven by fixtures
+// only: the scripted runner in tests/lifecycle.test.ts, the restarted fake Rex
+// server in tests/cli.test.ts, and the cross-surface suites. Do not add a live
+// restart assertion.
 const live = process.env.REX_SUBAGENT_LIVE === "1";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -60,6 +67,20 @@ async function cleanup(handle: string): Promise<void> {
 	rmSync(runDirFor(handle), { recursive: true, force: true });
 }
 
+/** The resume commands Rex saved for the run's terminal; the child should report none. */
+async function programResumeRecords(handle: string): Promise<unknown[]> {
+	const view = await describeRun(handle);
+	const location = await discoverRex();
+	const result = await defaultRunner.run(
+		"rex",
+		rexArgs(location, ["block", "call", "-s", view.sessionId, "-b", view.blockId, "program_resume_records"]),
+	);
+	assert.equal(result.code, 0, result.stderr);
+	const parsed = JSON.parse(result.stdout) as { records?: unknown };
+	assert.ok(Array.isArray(parsed.records), "program_resume_records must report a records array");
+	return parsed.records;
+}
+
 test("live: a real Rex window runs a Pi TUI turn", { skip: !live }, async () => {
 	const spawned = await spawnRun({
 		name: `smoke-${Date.now().toString(36).slice(-4)}`,
@@ -74,6 +95,11 @@ test("live: a real Rex window runs a Pi TUI turn", { skip: !live }, async () => 
 		assert.equal(result.agentState, "idle");
 		// The process is still alive while idle; there is no exit code yet.
 		assert.equal(result.processExitCode, null);
+		assert.deepEqual(
+			await programResumeRecords(spawned.handle),
+			[],
+			"the child Pi must not report a resume command, so Rex can never restore it",
+		);
 		const view = await describeRun(spawned.handle);
 		assert.ok(view.sessionId.startsWith("session:"));
 		const log = readTranscript(spawned.handle).text;

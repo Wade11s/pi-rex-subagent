@@ -23,8 +23,11 @@ import {
 	withInboxLock,
 	InboxLockStolen,
 	observeRun,
+	type ProbeState,
+	type RunProbe,
 	type RunRecord,
 } from "../src/record.ts";
+import type { ProbeState as AdapterProbeState } from "../src/rex.ts";
 import { runDir, runDirFrom } from "../src/run-dir.ts";
 import { tempEnv } from "./helpers.ts";
 
@@ -71,6 +74,31 @@ test("parseRecord keeps optional model fields", () => {
 	assert.equal(parsed?.thinking, "high");
 });
 
+test("parseRecord keeps an optional pinned server instance", () => {
+	const pinned = parseRecord({ ...baseRecord, rex: { ...baseRecord.rex, instanceId: "instance:1" } });
+	assert.equal(pinned?.rex.instanceId, "instance:1");
+	// A record written before the pin, or by a server without an instance id.
+	const unpinned = parseRecord(baseRecord);
+	assert.ok(unpinned);
+	assert.equal(unpinned.rex.instanceId, undefined);
+});
+
+test("the probe outcome vocabulary has one declaration", () => {
+	// The state machine (`RunProbe`) and the adapter (`ProbeResult`) must spell the
+	// same union. This record is exhaustive over the adapter's outcomes and every
+	// value must be a `RunProbe` outcome, so re-spelling the union in one place and
+	// forgetting the other fails to typecheck instead of drifting at runtime.
+	const outcomes: Record<AdapterProbeState, RunProbe["state"]> = {
+		running: "running",
+		exited: "exited",
+		missing: "missing",
+		unknown: "unknown",
+		restarted: "restarted",
+	};
+	const recordOutcomes: Record<ProbeState, true> = { running: true, exited: true, missing: true, unknown: true, restarted: true };
+	assert.deepEqual(Object.keys(outcomes).sort(), Object.keys(recordOutcomes).sort());
+});
+
 test("parseStatus validates shape", () => {
 	assert.deepEqual(parseStatus({ state: "idle", turn: 2, lastExit: 0, updatedAt: "x" }), {
 		state: "idle",
@@ -110,6 +138,31 @@ test("writeRecord, updateRecord and listRecords round-trip", () => {
 		);
 		removeRun(baseRecord.handle, temp.env);
 		assert.equal(readRecord(baseRecord.handle, temp.env), undefined);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("a record that still carries a parent tab location keeps parsing", () => {
+	const temp = tempEnv();
+	try {
+		const dir = runDirFor(baseRecord.handle, temp.env);
+		mkdirSync(dir, { recursive: true });
+		// Written by a version whose child offered `/back`: the field is gone, the run is not.
+		const legacy = {
+			...baseRecord,
+			parentRex: { sessionId: "session:parent", windowId: "window:parent", blockId: "block:parent" },
+		};
+		writeFileSync(join(dir, "metadata.json"), `${JSON.stringify(legacy, null, 2)}\n`);
+		const parsed = readRecord(baseRecord.handle, temp.env);
+		assert.ok(parsed, "an old record must keep parsing after the upgrade");
+		assert.equal(parsed.state, "running");
+		assert.deepEqual(parsed.rex, baseRecord.rex);
+		assert.equal("parentRex" in parsed, false, "the removed parent tab location is ignored");
+		// Writing the record back drops the dead field from disk.
+		writeRecord(parsed, temp.env);
+		const onDisk = JSON.parse(readFileSync(join(dir, "metadata.json"), "utf8")) as Record<string, unknown>;
+		assert.equal("parentRex" in onDisk, false);
 	} finally {
 		temp.cleanup();
 	}
@@ -469,6 +522,16 @@ test("observeRun prefers a dead process over stale status claims", () => {
 		processState: "exited",
 		processExitCode: 0,
 	});
+	// A restarted server proves the process behind the restored tab cannot be the
+	// child: terminal, above any stale busy/idle status and below missing, and
+	// never carrying an exit code it does not have.
+	for (const status of [busy, idle, undefined]) {
+		assert.deepEqual(observeRun(baseRecord, status, { state: "restarted" }), {
+			state: "gone",
+			processState: "gone",
+			processExitCode: null,
+		});
+	}
 });
 
 test("observeRun without a probe trusts local state only", () => {

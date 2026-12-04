@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import rexSubagent from "../src/index.ts";
 import { removeRun, writeRecord, type RunRecord } from "../src/record.ts";
 import { runDir } from "../src/run-dir.ts";
-import { tempEnv } from "./helpers.ts";
+import { shellQuote } from "../src/shell.ts";
+import { restartFakeRex, tempEnv, writeExecutable } from "./helpers.ts";
 
 function parentRun(handle: string, parentSessionId = "parent-1"): RunRecord {
 	return {
@@ -161,5 +162,105 @@ test("parent settle returns idle children for a bounded cleanup decision", async
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		fixture.cleanup();
+	}
+});
+
+test("the settle-time audit's recommended rex_stop cleans up a restarted child", async () => {
+	const fixture = tempEnv();
+	const statePath = join(fixture.dir, "rex-state.json");
+	const previous = new Map<string, string | undefined>();
+	const handlers = new Map<string, ((event: any, ctx: ExtensionContext) => any)[]>();
+	const tools = new Map<string, { execute: (...args: any[]) => Promise<any> }>();
+	const notifications: string[] = [];
+	const ctx = {
+		sessionManager: { getSessionId: () => "parent-1", getBranch: () => [] },
+		cwd: "/tmp/project",
+		ui: {
+			setWidget() {},
+			notify(message: string) {
+				notifications.push(message);
+			},
+			theme: { fg: (_color: string, text: string) => text },
+		},
+	} as unknown as ExtensionContext;
+	try {
+		for (const key of ["PATH", "HOME", "PI_CODING_AGENT_DIR", "FAKE_REX_STATE", "FAKE_REX_ENDPOINT"] as const) {
+			previous.set(key, process.env[key]);
+		}
+		writeExecutable(
+			join(fixture.dir, "bin", "rex"),
+			`#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(new URL("./fixtures/fake-rex.mjs", import.meta.url).pathname)} "$@"\n`,
+		);
+		writeFileSync(
+			statePath,
+			`${JSON.stringify({
+				sessions: [
+					{
+						session_id: "session:restart",
+						label: "rex-subagents",
+						windows: [{ window_id: "window:restart", label: "child", block_ids: ["block:restart"] }],
+					},
+				],
+				clients: [],
+				blocks: {},
+				pid: {},
+				instanceId: "instance:before",
+			})}\n`,
+		);
+		fixture.env.FAKE_REX_STATE = statePath;
+		fixture.env.FAKE_REX_ENDPOINT = "unix:///tmp/rex.sock";
+		process.env.PATH = fixture.env.PATH;
+		process.env.HOME = fixture.env.HOME;
+		process.env.PI_CODING_AGENT_DIR = fixture.env.PI_CODING_AGENT_DIR;
+		process.env.FAKE_REX_STATE = statePath;
+		process.env.FAKE_REX_ENDPOINT = fixture.env.FAKE_REX_ENDPOINT;
+
+		const record = parentRun("restarted-child");
+		record.rex = {
+			...record.rex,
+			hostId: "host-fake",
+			instanceId: "instance:before",
+			sessionId: "session:restart",
+			windowId: "window:restart",
+			blockId: "block:restart",
+		};
+		writeRecord(record, fixture.env);
+		runDir("restarted-child", fixture.env).writeStatus({ state: "idle", turn: 1 });
+
+		const pi = {
+			on(event: string, handler: (event: any, ctx: ExtensionContext) => any) {
+				const list = handlers.get(event) ?? [];
+				list.push(handler);
+				handlers.set(event, list);
+			},
+			registerCommand() {},
+			registerTool(tool: { name: string; execute: (...args: any[]) => Promise<any> }) {
+				tools.set(tool.name, tool);
+			},
+		} as unknown as ExtensionAPI;
+		rexSubagent(pi);
+		for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+
+		await restartFakeRex(fixture.env);
+		const settle = handlers.get("agent_before_settle")?.[0];
+		assert.ok(settle, "the parent must audit completed children before settling");
+		const audit = await settle({ entries: [] }, ctx);
+		assert.match(audit.entries[0].content, /restarted-child/);
+		assert.match(audit.entries[0].content, /"remove": true/);
+
+		const stop = tools.get("rex_stop");
+		assert.ok(stop, "the recommended action must be available");
+		const stopped = await stop.execute("call-1", { handle: "restarted-child", remove: true }, undefined, undefined, ctx);
+		assert.equal(stopped.isError, undefined, stopped.content[0]?.text);
+		assert.equal(stopped.details.runs[0].snapshot, "missing");
+		assert.equal(stopped.details.runs[0].finalization, "unconfirmed");
+		assert.equal(existsSync(runDir("restarted-child", fixture.env).dir), false);
+	} finally {
+		for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+		fixture.cleanup();
+		for (const [key, value] of previous) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
 	}
 });

@@ -1,8 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { execFile } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import {
 	consumeInboxMessage,
 	inboxDir,
@@ -16,8 +14,6 @@ import { readRecord } from "./record.ts";
 import { runDirFrom } from "./run-dir.ts";
 import { DEFAULT_STOP_GRACE_MS } from "./stop-policy.ts";
 import { publishUsageSnapshot } from "./usage.ts";
-
-const exec = promisify(execFile);
 
 export type DeliveryMethod = "prompt" | "steer" | "followUp" | "interrupt";
 
@@ -48,7 +44,6 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 	const run = runDirFrom(runDir);
 	const errorLog = join(runDir, "child.err.log");
 	const handle = process.env.PI_REX_SUBAGENT_HANDLE ?? "";
-	const rexBinary = process.env.REX_SUBAGENT_REX ?? "rex";
 	let turn = 0;
 	let context: ExtensionContext | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
@@ -107,54 +102,6 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 			run.writeStatus({ state, turn });
 		} catch (error) {
 			log(`status write failed: ${String(error)}`);
-		}
-	};
-
-	/** Ask a connected Rex app to show the tab this child was spawned from. */
-	const returnToParent = async (): Promise<{ ok: boolean; message: string }> => {
-		const record = handle ? readRecord(handle) : undefined;
-		const parent = record?.parentRex;
-		if (!record || !parent) {
-			return {
-				ok: false,
-				message: "this subagent was not spawned from a Rex tab, so there is no parent tab to return to",
-			};
-		}
-		const base = ["-S", record.rex.endpoint, "--autostart=false", "--timeout", "5s"];
-		const apps: { clientId: string; label: string }[] = [];
-		try {
-			const { stdout } = await exec(rexBinary, [...base, "client", "ls", "--json"], { timeout: 10_000 });
-			const parsed = JSON.parse(stdout) as { clients?: { client_id?: string; info?: { kind?: string; label?: string } }[] };
-			for (const client of parsed.clients ?? []) {
-				if (!client.client_id || client.info?.kind !== "app") continue;
-				apps.push({ clientId: client.client_id, label: client.info.label ?? client.client_id });
-			}
-		} catch (error) {
-			return { ok: false, message: `could not list Rex apps: ${error instanceof Error ? error.message : String(error)}` };
-		}
-		if (apps.length === 0) return { ok: false, message: "no Rex app is connected; open Rex, then try again" };
-		const only = apps[0];
-		if (!only) return { ok: false, message: "no Rex app is connected; open Rex, then try again" };
-		if (apps.length > 1) {
-			return {
-				ok: false,
-				message: `multiple Rex apps are connected (${apps.map((app) => app.label).join(", ")}); use rex-subagent open --client from the CLI`,
-			};
-		}
-		const args = [
-			...base,
-			"-C",
-			only.clientId,
-			"do",
-			"session.select",
-			`session_id=${parent.sessionId}`,
-			...(parent.windowId ? [`window_id=${parent.windowId}`] : []),
-		];
-		try {
-			await exec(rexBinary, args, { timeout: 10_000 });
-			return { ok: true, message: "returned to the parent tab" };
-		} catch (error) {
-			return { ok: false, message: `returning failed: ${error instanceof Error ? error.message : String(error)}` };
 		}
 	};
 
@@ -319,14 +266,6 @@ export default function rexSubagentChild(pi: ExtensionAPI): void {
 	pi.on("session_before_switch", async (_event, ctx) => refuseNavigation(ctx));
 	pi.on("session_before_fork", async (_event, ctx) => refuseNavigation(ctx));
 	pi.on("session_before_tree", async (_event, ctx) => refuseNavigation(ctx));
-
-	pi.registerCommand("back", {
-		description: "Return to the Pi tab that spawned this subagent",
-		handler: async (_args, ctx) => {
-			const result = await returnToParent();
-			ctx.ui.notify(result.message, result.ok ? "info" : "warning");
-		},
-	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		context = ctx;

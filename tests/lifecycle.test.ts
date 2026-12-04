@@ -5,6 +5,7 @@ import test from "node:test";
 import { UsageError, buildMessage, buildPiArgs, spawnRun } from "../src/launch.ts";
 import {
 	describeRun,
+	doctor,
 	listRuns,
 	openRun,
 	pruneRuns,
@@ -27,6 +28,9 @@ import { defaultRunner, RexError, type CommandRunner, type CommandRunResult, typ
 import { fakeRunner, json, rexCommand, result, tempEnv, writeExecutable } from "./helpers.ts";
 
 const WHOAMI = { endpoint: "unix:///tmp/rex.sock", host_id: "host-1", account: "me", rex_version: "1" };
+const PINNED_INSTANCE = "instance:1";
+/** The same endpoint and host after a restart, as Rex 1.0 restores them. */
+const RESTARTED_WHOAMI = { ...WHOAMI, instance_id: "instance:2" };
 
 function baseRecord(overrides: Partial<RunRecord> = {}): RunRecord {
 	return {
@@ -68,7 +72,8 @@ interface FakeSession {
 /** How the reply to a `rex window new` that already acted on the server is lost. */
 type LostReply = "timeout" | "unreadable" | "exit";
 
-const LOST_REPLY_KIND: Record<LostReply, RexFailureKind> = { timeout: "unavailable", unreadable: "invalid", exit: "failed" };
+// A client-side timeout and Rex's own exit code 4 both mean no server answered.
+const LOST_REPLY_KIND: Record<LostReply, RexFailureKind> = { timeout: "unavailable", unreadable: "invalid", exit: "unavailable" };
 
 /** What the real `rex` CLI prints when its own 5 s `--timeout` gives up. */
 const CLI_TIMEOUT: CommandRunResult = {
@@ -160,19 +165,18 @@ function statefulSpawnFixture(): StatefulSpawnFixture {
 	};
 }
 
-function spawnFixture(sessions: { session_id: string; label: string }[] = []): SpawnFixture {
+function spawnFixture(sessions: { session_id: string; label: string }[] = [], whoami: Record<string, unknown> = WHOAMI): SpawnFixture {
 	const temp = tempEnv();
 	writeExecutable(join(temp.dir, "bin", "pi"), "#!/bin/sh\nexit 0\n");
 	const runner = fakeRunner((command, args) => {
 		const cmd = rexCommand(args);
-		if (cmd[0] === "whoami") return json(WHOAMI);
+		if (cmd[0] === "whoami") return json(whoami);
 		if (cmd[0] === "ls") return json({ sessions });
 		if (cmd[0] === "new") {
 			return json({ session_id: "session:new", initial_windows: [{ window_id: "window:new", block_ids: ["block:new"] }] });
 		}
 		if (cmd[0] === "window" && cmd[1] === "new") return json({ window_id: "window:2", block_ids: ["block:2"] });
 		if (cmd[0] === "block" && cmd[1] === "call") return json({ last_exit: null, child: { pid: 1 } });
-		if (cmd[0] === "block" && cmd[1] === "inspect") return json({ block: { window_id: "window:parent" } });
 		if (cmd[0] === "session" && cmd[1] === "inspect") {
 			return json({ windows: [{ window_id: "window:new", layers: [{ blocks: [{ block_id: "block:new" }] }] }] });
 		}
@@ -184,6 +188,34 @@ function spawnFixture(sessions: { session_id: string; label: string }[] = []): S
 	});
 	return { env: temp.env, dir: temp.dir, runner, cleanup: temp.cleanup };
 }
+
+test("a spawn that crosses a restart pins the instance serving its new window", async () => {
+	const temp = tempEnv();
+	try {
+		writeExecutable(join(temp.dir, "bin", "pi"), "#!/bin/sh\nexit 0\n");
+		let whoamiCalls = 0;
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") {
+				whoamiCalls += 1;
+				// Discovery happens before the window exists; the server restarts
+				// while the launch is in flight, so the later read sees a new instance.
+				return json({ ...WHOAMI, instance_id: whoamiCalls === 1 ? "instance:1" : "instance:2" });
+			}
+			if (cmd[0] === "ls") return json({ sessions: [] });
+			if (cmd[0] === "new") {
+				return json({ session_id: "session:new", initial_windows: [{ window_id: "window:new", block_ids: ["block:new"] }] });
+			}
+			return result({ code: 1, stderr: `unexpected rex command ${cmd.join(" ")}` });
+		});
+		const spawned = await spawnRun({ name: "race", cwd: temp.dir, prompts: ["work"], files: [] }, { runner, env: temp.env });
+		assert.ok(whoamiCalls >= 2, "the record write re-reads the server instance");
+		const record = readRecord(spawned.handle, temp.env);
+		assert.equal(record?.rex.instanceId, "instance:2", "the record pins the instance that hosts the new window");
+	} finally {
+		temp.cleanup();
+	}
+});
 
 test("buildMessage joins prompts and appends files", () => {
 	const temp = tempEnv();
@@ -259,11 +291,6 @@ test("spawnRun creates a session, stages metadata and queues the prompt", async 
 			{ runner: fixture.runner, env: { ...fixture.env, REX_SESSION: "session:parent", REX_BLOCK: "block:parent" } },
 		);
 		const record = readRecord(spawned.handle, fixture.env);
-		assert.deepEqual(record?.parentRex, {
-			sessionId: "session:parent",
-			windowId: "window:parent",
-			blockId: "block:parent",
-		});
 		assert.equal(record?.state, "running");
 		assert.equal(record?.rex.sessionId, "session:new");
 		assert.equal(record?.rex.windowId, "window:new");
@@ -276,13 +303,27 @@ test("spawnRun creates a session, stages metadata and queues the prompt", async 
 
 		assert.equal(record?.title, "alpha — grok");
 		const run = runDir(spawned.handle, fixture.env);
+		// Rex 1.0 terminals no longer set REX_SESSION, and nothing reads the
+		// parent's tab any more: the record must not carry one.
+		const metadata = JSON.parse(readFileSync(join(run.dir, "metadata.json"), "utf8")) as Record<string, unknown>;
+		assert.equal("parentRex" in metadata, false, "a spawned run records no parent tab location");
+		assert.equal(
+			fixture.runner.calls.some((call) => rexCommand(call.args).slice(0, 2).join(" ") === "block inspect"),
+			false,
+			"spawn must not inspect the parent's block",
+		);
 		const script = readFileSync(join(run.dir, "child.sh"), "utf8");
 		assert.match(script, new RegExp(`export REX_SUBAGENT_RUN_DIR='${run.dir}'`));
 		assert.match(script, /export REX_SUBAGENT_TITLE='alpha — grok'/);
 		assert.ok(!script.includes("PI_PROGRAM_STATUS"), "OSC 7501 must stay enabled");
-		assert.match(script, /export REX_SUBAGENT_REX='/);
+		assert.ok(!script.includes("REX_SUBAGENT_REX"), "the child needs no Rex binary path");
 		assert.match(script, /export PI_REX_SUBAGENT_HANDLE='[0-9a-f]{6}'/);
+		// A child's own `rex` calls must never default to the spawned session.
 		assert.match(script, /unset REX_SESSION REX_BLOCK REX_CLIENT/);
+		// Pi reports a Program Resume command only when Rex's token is set, so the
+		// child must never see it: Rex must not save the child Pi across a restart.
+		assert.match(script, /^unset .*\bOSC7577_TOKEN\b/m);
+		assert.match(script, /^exec /m, "Pi stays the terminal's direct child");
 		assert.match(script, /exec '.*\/pi' '-e' '.*\/src\/child\.ts' '--session-dir' .*'--model' 'grok'/);
 		assert.ok(!script.includes("'--mode'"));
 		assert.ok(!script.includes("'-p'"));
@@ -293,6 +334,27 @@ test("spawnRun creates a session, stages metadata and queues the prompt", async 
 		assert.ok(newCall.includes("--shell=none"));
 		assert.equal(newCall[newCall.indexOf("--window") + 1], "alpha — grok", "the tab title carries the model");
 		assert.deepEqual(newCall.slice(newCall.indexOf("--")), ["--", "/bin/sh", join(run.dir, "child.sh")]);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("spawnRun pins the server instance that launched the run", async () => {
+	const fixture = spawnFixture([], { ...WHOAMI, instance_id: PINNED_INSTANCE });
+	try {
+		const spawned = await spawnRun({ name: "alpha", cwd: fixture.dir, prompts: ["x"], files: [] }, { runner: fixture.runner, env: fixture.env });
+		assert.equal(readRecord(spawned.handle, fixture.env)?.rex.instanceId, PINNED_INSTANCE);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("spawnRun records no pin when the server reports no instance", async () => {
+	const fixture = spawnFixture();
+	try {
+		const spawned = await spawnRun({ name: "alpha", cwd: fixture.dir, prompts: ["x"], files: [] }, { runner: fixture.runner, env: fixture.env });
+		const raw = JSON.parse(readFileSync(join(runDir(spawned.handle, fixture.env).dir, "metadata.json"), "utf8"));
+		assert.ok(!Object.hasOwn(raw.rex, "instanceId"), "an older server must not be given a pin it never reported");
 	} finally {
 		fixture.cleanup();
 	}
@@ -594,6 +656,168 @@ test("describeRun reports a missing window as gone and never as exited", async (
 			return result({ code: 1, stderr: 'block target "block:1" not found' });
 		});
 		assert.equal((await describeRun("abc123", { runner, env: temp.env })).state, "gone");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("describeRun reports a restarted server as gone without probing the block", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		// A restored tab still reports the last turn; the process behind it is gone.
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		const view = await describeRun("abc123", { runner, env: temp.env });
+		assert.equal(view.state, "gone");
+		assert.equal(view.processState, "gone");
+		assert.equal(view.processExitCode, null, "a restart has no real exit code to report");
+		assert.match(view.detail ?? "", /restarted/i);
+		assert.equal(view.agentState, "busy", "the stale local status is still reported as the turn axis");
+		assert.ok(
+			!runner.calls.some((call) => rexCommand(call.args)[0] === "block"),
+			"a restarted run costs no block probe",
+		);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("a warm validation cache never serves a new instance's pass to an older pinned run", async () => {
+	const temp = tempEnv();
+	try {
+		// Two pinned records on the same endpoint and host but different instances.
+		const fresh = baseRecord({ handle: "new222", createdAt: "2026-01-01T00:00:00.000Z" });
+		fresh.rex = { ...fresh.rex, instanceId: "instance:2" };
+		const old = baseRecord({ handle: "old111", createdAt: "2026-01-01T00:00:01.000Z" });
+		old.rex = { ...old.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(fresh, temp.env);
+		writeRecord(old, temp.env);
+		runDir("new222", temp.env).writeStatus({ state: "busy", turn: 2 });
+		runDir("old111", temp.env).writeStatus({ state: "busy", turn: 2 });
+		let whoamiCalls = 0;
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") {
+				whoamiCalls += 1;
+				return json(RESTARTED_WHOAMI);
+			}
+			// The restored tab still exists, so only the instance check can tell.
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+
+		// Warm the cache with the new instance's successful validation.
+		const freshView = await describeRun("new222", { runner, env: temp.env });
+		assert.equal(freshView.processState, "running");
+		assert.equal(whoamiCalls, 1);
+
+		const oldView = await describeRun("old111", { runner, env: temp.env });
+		assert.equal(oldView.state, "gone", "the old pinned instance must not consume the new instance's pass");
+		assert.match(oldView.detail ?? "", /restarted/i);
+		assert.equal(whoamiCalls, 2, "a different pinned instance must validate instead of reusing the cached pass");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("an unpinned record keeps probing normally against a restarted server", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		const view = await describeRun("abc123", { runner, env: temp.env });
+		assert.equal(view.state, "busy");
+		assert.equal(view.processState, "running");
+		assert.equal(view.detail, undefined);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("waitRuns resolves a restarted run as gone at once", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		const started = Date.now();
+		const [gone] = await waitRuns(["abc123"], { timeoutMs: 10_000, pollMs: 50 }, { runner, env: temp.env });
+		assert.equal(gone.outcome, "gone");
+		assert.equal(gone.state, "gone");
+		assert.equal(gone.processExitCode, null);
+		assert.ok(Date.now() - started < 1000, "a restart is terminal for that instance, so wait does not poll");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("waitRuns carries the restart detail on the terminal result in both modes", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "block" && cmd.at(-1) === "program_status") return json({ records: [] });
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		// A parent that branches on the wait result alone must be able to explain
+		// the gone run; a second status call is not part of the contract.
+		const [all] = await waitRuns(["abc123"], { timeoutMs: 5000, pollMs: 50 }, { runner, env: temp.env });
+		assert.equal(all.outcome, "gone");
+		assert.match(all.detail ?? "", /restarted/, "the all-settled barrier carries the view's detail");
+
+		const [any] = await waitRuns(
+			["abc123"],
+			{ mode: "any", timeoutMs: 5000, pollMs: 50 },
+			{ runner, env: temp.env, watchEvents: () => ({ close: () => {} }) },
+		);
+		assert.equal(any.outcome, "gone");
+		assert.match(any.detail ?? "", /restarted/, "wait --any carries the view's detail too");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("a restart fails even a run that had already finished its turns", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		// The child finished every turn and Pi exited 0 — before the server restarted.
+		runDir("abc123", temp.env).writeStatus({ state: "idle", turn: 3 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: { exit_code: 0 } });
+		});
+		const [gone] = await waitRuns(["abc123"], { timeoutMs: 5000, pollMs: 50 }, { runner, env: temp.env });
+		// The verdict is fail closed by decision: a restart means the process is gone,
+		// and no synthetic exit code may ever turn that into a success.
+		assert.equal(gone.outcome, "gone", "the restart verdict outranks an exit it cannot prove");
+		assert.equal(gone.processExitCode, null, "no synthetic exit code is reported");
+		assert.equal(waitOutcomeOk(gone), false, "a gone run is never success, however the child ended");
 	} finally {
 		temp.cleanup();
 	}
@@ -1112,6 +1336,57 @@ test("sendMessage refuses runs that can never consume the message", async () => 
 	}
 });
 
+test("sendMessage refuses a restarted run and queues nothing", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		await assert.rejects(() => sendMessage("abc123", "hello", {}, { runner, env: temp.env }), /is gone/);
+		assert.deepEqual(inboxIndexes(runDir("abc123", temp.env).dir), [], "nothing may be queued into an inbox nothing drains");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("sendMessage never trusts a warm validation cache to prove a restarted run is alive", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		runDir("abc123", temp.env).writeStatus({ state: "busy", turn: 2 });
+		let instance: string | undefined = PINNED_INSTANCE;
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json({ ...WHOAMI, instance_id: instance });
+			// The restored tab still exists, so only the instance check can tell.
+			return json({ last_exit: null, child: { pid: 5 } });
+		});
+		// Warm the read-path validation cache with a success from before the restart.
+		const warm = await describeRun("abc123", { runner, env: temp.env });
+		assert.equal(warm.state, "busy");
+		assert.equal(warm.processState, "running");
+
+		// The server restarted inside the cache TTL: the cached pass predates the
+		// new instance, while the restored tab's live shell answers the probe.
+		instance = "instance:2";
+		await assert.rejects(() => sendMessage("abc123", "into the void", {}, { runner, env: temp.env }), /is gone/);
+		assert.deepEqual(
+			inboxIndexes(runDir("abc123", temp.env).dir),
+			[],
+			"nothing may be queued into an inbox nothing drains",
+		);
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("sendMessage marks a message unconfirmed when Rex cannot be probed", async () => {
 	const temp = tempEnv();
 	try {
@@ -1353,6 +1628,51 @@ test("stopRun confirms via probe when the close command fails but the window is 
 	}
 });
 
+test("stopRun confirms a stop whose target Rex already forgot", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			// Rex answers with its stable "target not found", whatever the message says.
+			if (cmd[0] === "kill") return result({ code: 3, stderr: "Error: nothing to kill" });
+			return result({ code: 1, stderr: "unexpected" });
+		});
+		const stopped = await stopRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(stopped.stopped, true);
+		assert.equal(readRecord("abc123", temp.env)?.state, "stopped");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("stopRun stays unconfirmed while no server answers", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			// Exit code 4: the close and the confirming probe never reach a server.
+			return result({ code: 4, stderr: "Error: connecting to Rex server … timed out" });
+		});
+		const stopped = await stopRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(stopped.stopped, false);
+		assert.equal(stopped.removed, false);
+		assert.match(stopped.detail ?? "", /timed out/);
+		assert.equal(readRecord("abc123", temp.env)?.state, "running", "an unanswered server proves nothing");
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("stopRun clears a previous stopError once the retry succeeds", async () => {
 	const temp = tempEnv();
 	try {
@@ -1370,6 +1690,116 @@ test("stopRun clears a previous stopError once the retry succeeds", async () => 
 		const record = readRecord("abc123", temp.env);
 		assert.equal(record?.state, "stopped");
 		assert.equal(record?.stopError, undefined);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("stopRun closes a restarted run's restored window and confirms stopped", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({
+					windows: [
+						{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] },
+						{ window_id: "window:2", layers: [{ blocks: [{ block_id: "block:2" }] }] },
+					],
+				});
+			}
+			return result({ code: 0 });
+		});
+		const stopped = await stopRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(stopped.stopped, true);
+		assert.equal(stopped.removed, false);
+		const commands = runner.calls.map((call) => rexCommand(call.args));
+		assert.ok(
+			commands.some((cmd) => cmd[0] === "window" && cmd[1] === "close"),
+			"the restored window is closed by its pinned id",
+		);
+		assert.ok(!commands.some((cmd) => cmd[0] === "kill"), "a shared session must not be killed");
+		assert.equal(readRecord("abc123", temp.env)?.state, "stopped");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("stopRun kills a restarted session that only holds this agent", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			return result({ code: 0 });
+		});
+		const stopped = await stopRun("abc123", { remove: true }, { runner, env: temp.env });
+		assert.equal(stopped.stopped, true);
+		assert.equal(stopped.removed, true);
+		const commands = runner.calls.map((call) => rexCommand(call.args));
+		assert.ok(commands.some((cmd) => cmd[0] === "kill"));
+		assert.equal(existsSync(runDirFor("abc123", temp.env)), false);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("stopRun keeps a restarted record and its stopError when the close is unconfirmed", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			if (cmd[0] === "kill") return result({ code: 1, stderr: "server is down" });
+			// The confirming probe still sees the restored terminal's process.
+			if (cmd[0] === "block") return json({ last_exit: null, child: { pid: 5 } });
+			return result({ code: 0 });
+		});
+		const stopped = await stopRun("abc123", { remove: true }, { runner, env: temp.env });
+		assert.equal(stopped.stopped, false);
+		assert.equal(stopped.removed, false, "an unconfirmed stop must keep the record");
+		assert.match(stopped.detail ?? "", /server is down/);
+		const kept = readRecord("abc123", temp.env);
+		assert.equal(kept?.state, "running");
+		assert.match(kept?.stopError ?? "", /server is down/);
+		assert.equal(existsSync(runDirFor("abc123", temp.env)), true);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("openRun reports a server restart instead of showing the restored tab", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return result({ code: 0 });
+		});
+		await assert.rejects(() => openRun("abc123", {}, { runner, env: temp.env }), /restarted/i);
+		assert.ok(
+			!runner.calls.map((call) => rexCommand(call.args)).some((cmd) => cmd.includes("session.select")),
+			"a restored shell tab must never be presented as the run",
+		);
 	} finally {
 		temp.cleanup();
 	}
@@ -1402,6 +1832,52 @@ test("openRun refuses to guess between several Rex apps", async () => {
 	}
 });
 
+test("openRun skips a Rex app whose connection is lost", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "client") {
+				return json({
+					clients: [
+						{ client_id: "client:live", connection_state: "connected", info: { kind: "app", label: "Live" } },
+						{ client_id: "client:dead", connection_state: "lost", info: { kind: "app", label: "Dead" } },
+					],
+				});
+			}
+			return result({ code: 0 });
+		});
+		const opened = await openRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(opened.clientId, "client:live", "a lost app neither counts as a second app nor gets selected");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("openRun refuses when the only Rex app's connection is lost", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "client") {
+				return json({
+					clients: [{ client_id: "client:dead", connection_state: "lost", info: { kind: "app", label: "Dead" } }],
+				});
+			}
+			return result({ code: 0 });
+		});
+		await assert.rejects(() => openRun("abc123", {}, { runner, env: temp.env }), /no Rex app is connected/);
+		const selected = runner.calls.some((call) => rexCommand(call.args).includes("session.select"));
+		assert.equal(selected, false, "a dead app must never be asked to show the run");
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("pruneRuns removes only vanished resources", async () => {
 	const temp = tempEnv();
 	try {
@@ -1426,6 +1902,86 @@ test("pruneRuns removes only vanished resources", async () => {
 		assert.deepEqual(pruned.removed, ["gone01"]);
 		assert.equal(pruned.kept, 1);
 		assert.equal(existsSync(runDirFor("live01", temp.env)), true);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("pruneRuns keeps a restarted run's restored window but removes a vanished one", async () => {
+	const temp = tempEnv();
+	try {
+		const restarted = baseRecord({ handle: "restart1", createdAt: "2026-01-01T00:00:00.000Z" });
+		restarted.rex = { ...restarted.rex, instanceId: PINNED_INSTANCE };
+		// Vanished: unpinned, so it still probes, and its block is gone.
+		const vanished = baseRecord({ handle: "vanish1", createdAt: "2026-01-01T00:00:01.000Z" });
+		vanished.rex = { ...vanished.rex, blockId: "block:gone" };
+		writeRecord(restarted, temp.env);
+		writeRecord(vanished, temp.env);
+		const probed: string[] = [];
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "block") {
+				const block = cmd[cmd.indexOf("-b") + 1] as string;
+				probed.push(block);
+				if (block === "block:gone") return result({ code: 1, stderr: `block target "${block}" not found` });
+			}
+			return json({ last_exit: null, child: { pid: 1 } });
+		});
+		const pruned = await pruneRuns({ runner, env: temp.env });
+		assert.deepEqual(pruned.removed, ["vanish1"]);
+		assert.equal(pruned.kept, 1);
+		assert.equal(existsSync(runDirFor("restart1", temp.env)), true, "a restored tab still exists in Rex");
+		assert.equal(existsSync(runDirFor("vanish1", temp.env)), false);
+		assert.ok(probed.includes("block:1"), "the restarted run's pinned block is what decides its record");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("pruneRuns removes a restarted run whose restored tab was closed", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord({ handle: "restart1" });
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const probed: string[] = [];
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			if (cmd[0] === "block") {
+				probed.push(cmd[cmd.indexOf("-b") + 1] as string);
+				// Exit code 3 with a reworded message: the restored tab is gone.
+				return result({ code: 3, stderr: "Error: request dropped" });
+			}
+			return result({ code: 1, stderr: "unexpected" });
+		});
+		const pruned = await pruneRuns({ runner, env: temp.env });
+		assert.deepEqual(pruned.removed, ["restart1"]);
+		assert.equal(pruned.kept, 0);
+		assert.equal(existsSync(runDirFor("restart1", temp.env)), false);
+		assert.deepEqual(probed, ["block:1"], "Rex proved the pinned block gone, so the record is prunable");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("pruneRuns keeps a restarted run when the block probe is undetermined", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord({ handle: "restart1" });
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			// Rex reaches no server for the block: undetermined, so keep the record.
+			return result({ code: 4, stderr: "Error: connecting to Rex server … timed out" });
+		});
+		const pruned = await pruneRuns({ runner, env: temp.env });
+		assert.deepEqual(pruned.removed, []);
+		assert.equal(pruned.kept, 1);
+		assert.equal(existsSync(runDirFor("restart1", temp.env)), true);
 	} finally {
 		temp.cleanup();
 	}
@@ -1468,6 +2024,34 @@ test("listRuns validates the pinned server once for many runs", async () => {
 		assert.equal(whoamiCalls.length, 1, `expected one whoami, got ${whoamiCalls.length}`);
 		const probes = runner.calls.filter((call) => rexCommand(call.args)[0] === "block");
 		assert.equal(probes.length, 4, "every run is still probed individually");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("doctor reports the Rex server version and API revision", async () => {
+	const temp = tempEnv();
+	try {
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json({ ...WHOAMI, rex_version: "1.0.1", api_revision: 31 });
+			if (cmd[0] === "ls") return json({ sessions: [] });
+			if (cmd[0] === "client") {
+				return json({
+					clients: [
+						{ client_id: "client:1", connection_state: "connected", info: { kind: "app", label: "Rex" } },
+						{ client_id: "client:2", connection_state: "lost", info: { kind: "app", label: "Dead" } },
+					],
+				});
+			}
+			return result({ code: 1, stderr: "unexpected" });
+		});
+		const report = await doctor({ runner, env: temp.env });
+		assert.equal(report.rexVersion, "1.0.1");
+		assert.equal(report.apiRevision, 31);
+		assert.equal(report.version, "1.0.1", "the existing version field keeps its meaning");
+		assert.deepEqual(report.apps, ["Rex"], "a lost app is not reported as connected");
+		assert.equal(report.setup.status, "missing");
 	} finally {
 		temp.cleanup();
 	}

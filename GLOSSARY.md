@@ -45,8 +45,12 @@ _Avoid_: recursion, chaining
 The run has exactly three sources of truth, each with its own lifetime. Nothing else is a fourth.
 
 **Record**:
-`metadata.json`: the parent-written, durable statement of what was launched — pinned Rex endpoint, host, session/window/block ids, title, group, ownership, durable state.
+`metadata.json`: the parent-written, durable statement of what was launched — pinned Rex endpoint, host and server instance, session/window/block ids, title, group, ownership, durable state.
 _Avoid_: metadata, manifest, config
+
+**Server instance**:
+The Rex server process that launched the run, identified by the instance id `rex whoami` reports and pinned in the record. A different instance means the child ended with the old server and the run is `gone`.
+_Avoid_: server id, pid, generation
 
 **Status**:
 `status.json`: the child-written statement of the current **turn** only. It never describes the OS process and never carries an exit code.
@@ -55,6 +59,10 @@ _Avoid_: state file, heartbeat
 **Probe**:
 An on-demand Rex call from the parent answering whether the OS process exists and, once it ended, its real exit code.
 _Avoid_: check, ping, poll
+
+**Restarted**:
+The probe outcome that says the run's pinned server instance is gone and a different one answers: display state `gone`, no exit code, and a detail that says the server restarted since the launch. Definitive for that instance, so a restored tab never keeps a dead run alive.
+_Avoid_: reattached, resumed, stale
 
 **Display state**:
 The single state `observeRun` merges from record, status and probe, by fixed precedence. Three sources, one answer.
@@ -221,10 +229,6 @@ Pi's own OSC 7501 reports (`working`, `blocked`, `done`, `error`). This package 
 **Open**:
 Asking a connected Rex app to select the run's tab. It changes what is shown and nothing else.
 _Avoid_: focus, attach
-
-**/back**:
-The child-side command that asks the Rex app to select the parent's tab, using the `parentRex` location recorded at spawn.
-_Avoid_: return, exit
 
 **Prune**:
 Deleting records of runs whose Rex window is already gone. Never deletes a run that might still be alive.

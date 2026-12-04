@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import { shellQuote } from "../src/shell.ts";
-import { inboxPath } from "../src/inbox.ts";
+import { inboxIndexes, inboxPath } from "../src/inbox.ts";
 import { runDir } from "../src/run-dir.ts";
-import { required, tempEnv, writeExecutable } from "./helpers.ts";
+import { required, restartFakeRex, tempEnv, writeExecutable } from "./helpers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cliPath = join(here, "..", "src", "cli.ts");
@@ -61,6 +61,26 @@ function cli(env: NodeJS.ProcessEnv, args: string[], timeoutMs = 30_000): Promis
 	});
 }
 
+/** Rewrite the fake server's state, as a Rex-side change would. */
+function editState(fixture: Env, change: (state: Record<string, any>) => void): void {
+	const state = JSON.parse(readFileSync(fixture.statePath, "utf8"));
+	change(state);
+	writeFileSync(fixture.statePath, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/** Kill any child the fake server started but can no longer close. */
+function killStatePids(fixture: Env): void {
+	if (!existsSync(fixture.statePath)) return;
+	const state = JSON.parse(readFileSync(fixture.statePath, "utf8"));
+	for (const pid of Object.values(state.pid ?? {}) as number[]) {
+		try {
+			process.kill(pid, "SIGTERM");
+		} catch {
+			// Already gone.
+		}
+	}
+}
+
 function spawnArgs(fixture: Env, name: string, prompt: string, extra: string[] = []): string[] {
 	return [
 		"spawn",
@@ -103,7 +123,12 @@ test("cli end to end: spawn, wait, logs, send, stop over a fake Rex server", asy
 		// The launcher must not touch Pi's OSC 7501 reporting.
 		const childScript = readFileSync(join(runDir(spawned.handle, fixture.env).dir, "child.sh"), "utf8");
 		assert.ok(!childScript.includes("PI_PROGRAM_STATUS"), "the protocol must stay on");
-		assert.match(childScript, /export REX_SUBAGENT_REX='/);
+		assert.ok(!childScript.includes("REX_SUBAGENT_REX"), "the launcher hands the child no Rex binary path");
+		assert.match(childScript, /unset REX_SESSION REX_BLOCK REX_CLIENT/);
+		// The child must not be able to report a Program Resume command, so Rex
+		// never restores it as a Pi; `exec` keeps the exit-code semantics.
+		assert.match(childScript, /^unset .*\bOSC7577_TOKEN\b/m);
+		assert.match(childScript, /^exec /m);
 
 		const logs = await cli(fixture.env, ["logs", spawned.handle]);
 		assert.match(logs.stdout, /=== prompt 1 ===\nfirst task/);
@@ -147,6 +172,77 @@ test("cli end to end: spawn, wait, logs, send, stop over a fake Rex server", asy
 	} finally {
 		fixture.cleanup();
 	}
+});
+
+test("cli reports a restarted server as gone, refuses messages, and manages the restored tab", async () => {
+	const fixture = setup();
+	try {
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "first task"))).stdout);
+		assert.equal((await cli(fixture.env, ["wait", spawned.handle, "--for", "20s", "--json"])).code, 0);
+
+		await restartFakeRex(fixture.env);
+
+		const status = await cli(fixture.env, ["status", spawned.handle, "--json"]);
+		assert.equal(status.code, 0, status.stderr);
+		const parsed = JSON.parse(status.stdout);
+		assert.equal(parsed.state, "gone");
+		assert.equal(parsed.processState, "gone");
+		assert.equal(parsed.processExitCode, null, "a restart has no real exit code");
+		assert.equal(parsed.agentState, "idle", "the stale local turn status is still reported");
+		assert.match(parsed.detail, /restarted/);
+
+		const listed = JSON.parse((await cli(fixture.env, ["list", "--all", "--json"])).stdout);
+		assert.equal(listed.length, 1);
+		assert.equal(listed[0].state, "gone");
+		assert.equal(listed[0].processState, "gone");
+		assert.equal(listed[0].processExitCode, null);
+
+		// The documented `gone` outcome: wait does not poll and the CLI fails.
+		const wait = await cli(fixture.env, ["wait", spawned.handle, "--for", "20s", "--json"]);
+		assert.equal(wait.code, 1, `${wait.stdout}\n${wait.stderr}`);
+		const [waited] = JSON.parse(wait.stdout);
+		assert.equal(waited.outcome, "gone");
+		assert.equal(waited.state, "gone");
+		assert.equal(waited.processExitCode, null);
+		assert.match(waited.detail, /restarted/, "wait alone explains the gone run");
+
+		const inboxBefore = inboxIndexes(runDir(spawned.handle, fixture.env).dir);
+		const sent = await cli(fixture.env, ["send", spawned.handle, "into the void", "--json"]);
+		assert.equal(sent.code, 1, "a restarted run must never accept a message");
+		assert.match(sent.stderr, /is gone/);
+		assert.deepEqual(inboxIndexes(runDir(spawned.handle, fixture.env).dir), inboxBefore);
+
+		// open reports the restart instead of presenting the restored shell tab.
+		const opened = await cli(fixture.env, ["open", spawned.handle, "--json"]);
+		assert.equal(opened.code, 1);
+		assert.match(opened.stderr, /restarted/);
+
+		// prune keeps the record because the restored window still exists.
+		const pruned = await cli(fixture.env, ["prune", "--json"]);
+		assert.equal(pruned.code, 0, pruned.stderr);
+		assert.deepEqual(JSON.parse(pruned.stdout), { removed: [], kept: 1 });
+		assert.equal(existsSync(runDir(spawned.handle, fixture.env).dir), true);
+
+		// stop closes the restored tab and confirms the stop before removal.
+		const stopped = await cli(fixture.env, ["stop", spawned.handle, "--remove", "--json"]);
+		assert.equal(stopped.code, 0, stopped.stderr);
+		const [stopResult] = JSON.parse(stopped.stdout);
+		assert.equal(stopResult.stopped, true);
+		assert.equal(stopResult.removed, true);
+		assert.equal(existsSync(runDir(spawned.handle, fixture.env).dir), false);
+	} finally {
+		// Removing the run directories makes the fake children exit on their own.
+		fixture.cleanup();
+	}
+});
+
+test("the fake Rex restart helper reports why a restart failed", async () => {
+	// The fixture refuses to run without its state file. The helper must surface
+	// that instead of only an exit code, and it must never hang a suite.
+	await assert.rejects(
+		() => restartFakeRex({ FAKE_REX_STATE: "" }),
+		(error: unknown) => error instanceof Error && /FAKE_REX_STATE is not set/.test(error.message),
+	);
 });
 
 test("cli logs --json returns a structured transcript and keeps the text output", async () => {
@@ -370,8 +466,87 @@ test("cli doctor reports the fake server", async () => {
 		assert.equal(parsed.endpoint, "unix:///tmp/fake-rex.sock");
 		assert.equal(parsed.hostId, "host-fake");
 		assert.deepEqual(parsed.apps, ["Fake Rex"]);
+		assert.equal(parsed.rexVersion, "1.0.1");
+		assert.equal(parsed.apiRevision, 31);
+		assert.equal(parsed.version, "1.0.1", "the legacy alias stays in the JSON field set");
 		assert.equal(parsed.setup.status, "missing");
 		assert.equal(existsSync(join(fixture.dir, "agent", "bin", "rex-subagent")), false, "doctor must not modify the installation");
+
+		const text = await cli(fixture.env, ["doctor"]);
+		assert.equal(text.code, 0, text.stderr);
+		assert.match(text.stdout, /rex\s+1\.0\.1/);
+		assert.match(text.stdout, /API revision 31/);
+		assert.match(text.stdout, /endpoint  unix:\/\/\/tmp\/fake-rex\.sock/);
+		assert.equal(text.stdout.match(/1\.0\.1/g)?.length, 1, "the Rex version is reported once, not twice");
+		assert.doesNotMatch(text.stdout, /^version\s/m, "no second version line");
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("cli reports a run whose window Rex no longer has as gone through exit code 3", async () => {
+	const fixture = setup();
+	try {
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "one"))).stdout);
+		editState(fixture, (state) => {
+			state.sessions[0].windows = [];
+		});
+		// Exit code 3 alone carries the outcome: these words never say "not found".
+		const env = { ...fixture.env, FAKE_REX_REWORDED_ERRORS: "1" };
+		const status = await cli(env, ["status", spawned.handle, "--json"]);
+		assert.equal(status.code, 0, status.stderr);
+		const parsed = JSON.parse(status.stdout);
+		assert.equal(parsed.state, "gone");
+		assert.equal(parsed.processState, "gone");
+
+		const stopped = await cli(env, ["stop", spawned.handle, "--json"]);
+		assert.equal(stopped.code, 0, stopped.stderr);
+		assert.equal(JSON.parse(stopped.stdout)[0].stopped, true, "a target Rex already forgot is an idempotent success");
+	} finally {
+		killStatePids(fixture);
+		fixture.cleanup();
+	}
+});
+
+test("cli maps a Rex server that stopped answering to exit 3", async () => {
+	const fixture = setup();
+	try {
+		// whoami answers, so discovery succeeds; the JSON calls find no server.
+		const report = await cli({ ...fixture.env, FAKE_REX_DOWN: "1" }, ["doctor", "--json"]);
+		assert.equal(report.code, 3, report.stderr);
+		assert.match(report.stderr, /no Rex server is running/);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("cli open reports an unreachable pinned server as exit 3, not a management failure", async () => {
+	const fixture = setup();
+	try {
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "one"))).stdout);
+		// The validation stage of a lifecycle command reaches Rex before any app or
+		// session call does; the same root cause must speak the same exit code.
+		const opened = await cli({ ...fixture.env, FAKE_REX_WHOAMI_DOWN: "1" }, ["open", spawned.handle, "--json"]);
+		assert.equal(opened.code, 3, opened.stderr);
+		assert.match(opened.stderr, /no Rex server is running/);
+		await cli(fixture.env, ["stop", spawned.handle, "--remove", "--json"]);
+	} finally {
+		killStatePids(fixture);
+		fixture.cleanup();
+	}
+});
+
+test("cli open never picks a Rex app whose connection is lost", async () => {
+	const fixture = setup();
+	try {
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "one"))).stdout);
+		editState(fixture, (state) => {
+			state.clients = [{ client_id: "client:app", connection_state: "lost", info: { kind: "app", label: "Fake Rex" } }];
+		});
+		const opened = await cli(fixture.env, ["open", spawned.handle, "--json"]);
+		assert.equal(opened.code, 1, opened.stderr);
+		assert.match(opened.stderr, /no Rex app is connected/);
+		await cli(fixture.env, ["stop", spawned.handle, "--remove", "--json"]);
 	} finally {
 		fixture.cleanup();
 	}

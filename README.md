@@ -57,6 +57,12 @@ Install the pi-rex-subagent extension for me:
 Remote Rex servers are refused on purpose: a subagent must not land on another
 machine by accident.
 
+Rex Server 1.0.1 (API revision 31) is the verified baseline; `rex-subagent doctor`
+prints the version and API revision of the server it found, so you can compare
+the two. Older servers work the same: they simply do not report a server
+instance, so runs launched by them are never classified as restarted, and
+`doctor` prints `-` for the fields they omit.
+
 ## Install
 
 ```sh
@@ -144,9 +150,6 @@ rex-subagent open <handle>   # show the tab in a connected Rex app
 rex-subagent stop <handle> --remove
 # DANGER: --kill-session kills the WHOLE Rex session, taking every sibling
 # window in it down with the agent. Only use it when you own every window.
-
-# inside the subagent's own TUI:
-/back                        # return to the tab that spawned it
 ```
 
 Tabs are titled `task — model:thinking`, so three runs of the same task stay
@@ -225,7 +228,9 @@ and `PI_CODING_AGENT_DIR` — so anything else the task needs (tokens, config
 locations) must be passed explicitly with `--env`. The extra pairs are applied
 after those built-ins, so they can override `PATH`, `HOME` or
 `PI_CODING_AGENT_DIR`. Keys must be shell identifiers
-(`[A-Za-z_][A-Za-z0-9_]*`).
+(`[A-Za-z_][A-Za-z0-9_]*`), and `OSC7577_TOKEN` is refused: the launcher unsets
+Rex's Program Resume token so Rex never saves the child Pi, and a silently
+dropped value would hide that.
 
 `send` refuses runs that are `stopped`, `gone` or `exited`: nothing would ever
 consume the message. When Rex cannot be reached to confirm the process, the
@@ -408,25 +413,6 @@ When stopping or renaming, always address the session and window ids from
 `metadata.json`. Never loop over `rex window ls -s ""` or an unset variable: an
 empty session id addresses the caller's own session.
 
-## Returning to the parent
-
-`spawn` records where the parent Pi was running (`REX_SESSION` / `REX_BLOCK`,
-resolved to a window id) in `metadata.json` under `parentRex`. The child then
-offers:
-
-```
-/back   # ask the connected Rex app to select the parent tab
-```
-
-Requirements and failure modes:
-
-- The parent must have been running inside a Rex tab. Spawning from a plain
-  terminal records no `parentRex`, and `/back` says so.
-- Exactly one Rex app must be connected. With several, `/back` refuses to guess
-  and names them; use `rex-subagent open <handle> --client <id>` from the CLI.
-- `/back` only changes which session/tab the app shows. It does not close,
-  stop, or restart anything.
-
 ## Steering: what Pi already provides
 
 The tmux subagent runs an interactive child with its own extension, which polls
@@ -449,10 +435,28 @@ Nothing is written to the terminal from the extension, so the TUI is untouched.
 
 - **Nothing is suspended when Pi exits.** The Rex window keeps running; resume
   management does not exist because it is not needed.
+- **Rex never resumes a child Pi.** The launcher unsets Rex's Program Resume
+  token (`OSC7577_TOKEN`) before starting Pi, so the child reports no resume
+  command and Rex never saves it. After a Rex server restart the run's tab comes
+  back as a plain shell carrying the run's title — never a Pi without the child
+  extension or the spawn-time tool restrictions. A user-written `detect` trust
+  rule for `pi` can still resume the process; that is user configuration, not
+  something this package prevents.
 - **Nesting is refused.** A child sets `PI_REX_SUBAGENT_HANDLE`; spawning from
   inside it fails unless `--allow-nested` is passed.
 - **The agent's TUI is not attached.** It runs in its own tab; `open` asks a
   connected Rex app to show that tab.
+- **A Rex server restart ends every run it hosted.** Each record pins the server
+  instance that launched it. A restart restores the same sessions and tabs with
+  the same ids, but the child ended with the old server — so the run reads
+  `gone`, with a detail saying the server restarted. A restored tab is not the
+  run: `wait` resolves `gone` at once (exit code 1), `send` refuses, and nothing
+  is ever queued into an inbox that nothing drains. `stop` still closes the
+  restored tab and confirms `stopped`, while `prune` keeps the record until Rex
+  reports that tab's block gone and prunes it then.
+- **A child cannot navigate to the parent.** The child TUI has no `/back`, and
+  runs record no parent tab location; `rex-subagent open <handle>` is the way to
+  show a run's tab.
 - **Interrupt ≠ steer.** To stop work entirely use `stop` (the child aborts), or
   press ctrl+c in the Rex tab.
 - **The first turn waits ~0.5 s** so the TUI has initialized before the run
@@ -467,7 +471,7 @@ npm run test:live # opt-in: real Rex server, real Pi TUI turns (costs API calls)
 ```
 
 - `tests/child.test.ts` drives the real child extension through a fake Pi API:
-  delivery, steering, follow-ups, stop, `/back`, and unreadable inbox files.
+  delivery, steering, follow-ups, stop, and unreadable inbox files.
 - `tests/cli.test.ts` runs the real CLI end to end against
   `tests/fixtures/fake-rex.mjs`, including the generated launcher and titles.
 - `tests/session-log.test.ts` covers the transcript rendering used by `logs`,
@@ -481,9 +485,6 @@ npm run test:live # opt-in: real Rex server, real Pi TUI turns (costs API calls)
   `<task> — <model>:<thinking>` while busy and after settling (`rex session inspect`).
 - Program status: a run reported `none → idle → working → done` and ended on
   `{"state":"done","msg":"<title>"}` — the full Pi sequence, untouched.
-- `/back`: the exact calls the child makes (`client ls`, then
-  `do session.select session_id=… window_id=…`) both exited 0 against the live
-  server; `/back` itself is covered by unit tests with a fake `rex`.
 - Event wait: a no-LLM synthetic terminal emitted OSC 7501 `done` and
   `wait --any` returned `idle` before its deliberately slow 4 s fallback. A
   separate early-exit fixture returned `child_exited` with the real exit code.
@@ -502,7 +503,24 @@ npm run test:live # opt-in: real Rex server, real Pi TUI turns (costs API calls)
 - A `stop` that cannot be confirmed keeps the record with a `stopError` so it
   can be retried; the CLI exits 1 in that case.
 - Nothing restarts a dead run: `exited`, `gone`, `stopped` and `failed` are
-  terminal. Spawn a new run instead.
+  terminal. Spawn a new run instead. That includes a server restart: the
+  restored tab stays open until `stop` or you close it, and the widget keeps
+  showing the restarted child's last local state until a probing command runs.
+- **A server restart fails even a run that had already finished.** A record
+  never learns that its child finished its turns and exited 0 before the
+  restart, so the restart verdict outranks the exit: `wait` reports `gone` —
+  which is failure — and not `exited` with code 0. Nothing is lost: the
+  transcript (`logs`, `rex_logs`) and the child's last usage snapshot stay
+  readable, and `rex_stop` still collects that snapshot as `unconfirmed`. Read
+  the result before respawning: a respawn is a new run with a new handle, and
+  the old one's durable state is what you close out.
+- **The restart verdict is proven by fixtures, not by a live restart.** The
+  deterministic suites drive a restart through a scripted Rex runner, the fake
+  Rex server and the child harness. `tests/live.smoke.test.ts` deliberately
+  asserts no live restart: restarting a real server would end the tabs of the
+  person running the test, so that assertion is left to the fixtures.
+- A run whose server restarted stays `gone` even if a Rex trust rule brings a
+  process back into its restored tab: nothing in this package reattaches to it.
 - Runs that share a `group` are tabs of one Rex session within one Pi process:
   `rex_spawn` calls issued together share it, but two `rex-subagent spawn`
   processes started at the same moment with the same `--group` still each create

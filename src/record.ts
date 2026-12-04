@@ -46,16 +46,11 @@ export function newHandle(): string {
 export interface RexResources {
 	endpoint: string;
 	hostId: string;
+	/** The server instance that launched the run; a different one means it restarted. */
+	instanceId?: string;
 	sessionId: string;
 	windowId: string;
 	blockId: string;
-}
-
-/** Where the spawning Pi ran, so a child can offer `/back`. */
-export interface ParentRexLocation {
-	sessionId: string;
-	windowId?: string;
-	blockId?: string;
 }
 
 export type RecordState = "starting" | "running" | "exited" | "stopped" | "failed";
@@ -73,7 +68,6 @@ export interface RunRecord {
 	thinking?: string;
 	launchArgs: string[];
 	parentSessionId?: string;
-	parentRex?: ParentRexLocation;
 	rex: RexResources;
 	state: RecordState;
 	error?: string;
@@ -106,6 +100,15 @@ export interface RunStatus {
 /** What the OS-level process behind the Rex window is doing. */
 export type ProcessState = "starting" | "running" | "exited" | "gone" | "unknown";
 
+/**
+ * What the Rex probe answers about the process behind a run's terminal.
+ *
+ * Declared here, once: the record/status schema owns every state vocabulary,
+ * and `src/rex.ts` derives its `ProbeState` from this one so a new outcome
+ * cannot be added to the adapter and forgotten by `observeRun`.
+ */
+export type ProbeState = "running" | "exited" | "missing" | "unknown" | "restarted";
+
 export type DisplayState =
 	| "starting"
 	| "busy"
@@ -129,18 +132,6 @@ function text(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function parseParentRex(value: unknown): ParentRexLocation | undefined {
-	const raw = asRecord(value);
-	const sessionId = text(raw?.sessionId);
-	if (!sessionId) return undefined;
-	const parsed: ParentRexLocation = { sessionId };
-	const windowId = text(raw?.windowId);
-	const blockId = text(raw?.blockId);
-	if (windowId) parsed.windowId = windowId;
-	if (blockId) parsed.blockId = blockId;
-	return parsed;
-}
-
 export function parseRecord(value: unknown): RunRecord | undefined {
 	const raw = asRecord(value);
 	if (!raw || raw.version !== 1) return undefined;
@@ -156,6 +147,7 @@ export function parseRecord(value: unknown): RunRecord | undefined {
 	if (!rex) return undefined;
 	const endpoint = text(rex.endpoint);
 	const hostId = text(rex.hostId);
+	const instanceId = text(rex.instanceId);
 	const sessionId = typeof rex.sessionId === "string" ? rex.sessionId : undefined;
 	const windowId = typeof rex.windowId === "string" ? rex.windowId : undefined;
 	const blockId = typeof rex.blockId === "string" ? rex.blockId : undefined;
@@ -180,8 +172,7 @@ export function parseRecord(value: unknown): RunRecord | undefined {
 		thinking: text(raw.thinking),
 		launchArgs,
 		parentSessionId: text(raw.parentSessionId),
-		parentRex: parseParentRex(raw.parentRex),
-		rex: { endpoint, hostId, sessionId, windowId, blockId },
+		rex: { endpoint, hostId, ...(instanceId ? { instanceId } : {}), sessionId, windowId, blockId },
 		state: state as RecordState,
 		error: text(raw.error),
 		stopError: text(raw.stopError),
@@ -369,7 +360,7 @@ export function writeStatus(dir: string, status: StatusWrite): void {
 
 /** The part of a Rex probe that the state machine needs. */
 export interface RunProbe {
-	state: "running" | "exited" | "missing" | "unknown";
+	state: ProbeState;
 	exitCode?: number;
 }
 
@@ -397,13 +388,20 @@ function agentTurnDisplay(record: RunRecord, status: RunStatus | undefined): Dis
  *  1. record failed  → the launch never produced a manageable process.
  *  2. record stopped → stop was confirmed; closed resources are expected.
  *  3. probe missing  → the Rex resources are gone.
- *  4. probe exited   → the OS process ended; terminal, with its real exit code,
+ *  4. probe restarted → the pinned server restarted since launch, so the child
+ *                      ended with it; terminal without an exit code, even when
+ *                      a restored tab and a stale busy/idle status suggest
+ *                      otherwise. Ordered below missing because a block Rex no
+ *                      longer holds is gone whatever the server did, but the
+ *                      restart verdict replaces the block probe, so describing
+ *                      a pinned run reports restarted and never missing.
+ *  5. probe exited   → the OS process ended; terminal, with its real exit code,
  *                      even when a stale status.json still claims busy/idle.
  *                      If the child had acknowledged a stop, this counts as a
  *                      completed stop instead of an incidental exit.
- *  5. probe unknown  → Rex is unreachable; report the last busy signal, or
+ *  6. probe unknown  → Rex is unreachable; report the last busy signal, or
  *      "starting" while the record is still starting without any status.
- *  6. otherwise the agent-turn state from status.json decides; a child that
+ *  7. otherwise the agent-turn state from status.json decides; a child that
  *      acknowledged the stop sentinel while the process lives is "stopping",
  *      not stopped — the stop is not confirmed until the process ends or Rex
  *      confirms the close.
@@ -416,6 +414,7 @@ export function observeRun(record: RunRecord, status: RunStatus | undefined, pro
 		return { state: agentTurnDisplay(record, status), processState: "unknown", processExitCode: null };
 	}
 	if (probe.state === "missing") return { state: "gone", processState: "gone", processExitCode: null };
+	if (probe.state === "restarted") return { state: "gone", processState: "gone", processExitCode: null };
 	if (probe.state === "exited") {
 		// The child acknowledged a stop and then the process ended: that is a
 		// completed stop (with the real exit code), not an incidental crash.

@@ -14,7 +14,7 @@ lifetime:
 
 | Source | File | Written by | Says |
 | --- | --- | --- | --- |
-| Record | `metadata.json` | parent CLI and accounting-aware parent tools | pinned Rex endpoint/host, session/window/block ids, accounting ownership, durable state |
+| Record | `metadata.json` | parent CLI and accounting-aware parent tools | pinned Rex endpoint/host/instance, session/window/block ids, accounting ownership, durable state |
 | Status | `status.json` | child extension, on every turn event | the agent's current **turn** state |
 | Probe | `rex block call … process` | parent CLI, on demand | the **OS process** behind the window, and its real exit code |
 
@@ -41,20 +41,43 @@ precedence (first match wins):
 1. record `failed` → the launch never produced a manageable process
 2. record `stopped` → stop was confirmed; missing Rex resources are expected
 3. probe `missing` → `gone`: the Rex resources no longer exist
-4. probe `exited` → terminal, carrying the **real** exit code — even if a stale
+4. probe `restarted` → `gone`: the pinned server instance restarted since the
+   launch, so the child ended with the old server. Terminal, with **no** exit
+   code — none exists — and a detail that says the server restarted. It sits
+   below `missing` because a block Rex no longer holds is gone whatever the
+   server did. Describing a pinned run never yields both: the restart verdict
+   comes from the failed instance check, which replaces the block probe, so
+   such a run is reported as `restarted` and never as `missing`. Only a block
+   probe made for its own reason — `prune` asking whether the restored tab
+   still exists — can observe a restarted run whose block is gone
+5. probe `exited` → terminal, carrying the **real** exit code — even if a stale
    `status.json` still claims `busy` or `idle`. If the child had acknowledged
    the stop sentinel, this counts as a completed `stopped` instead
-5. probe `unknown` → Rex unreachable: report the last `busy` signal, or
+6. probe `unknown` → Rex unreachable: report the last `busy` signal, or
    `starting` while the record is still starting without any status file
-6. otherwise the agent-turn state from `status.json` decides; note that a
+7. otherwise the agent-turn state from `status.json` decides; note that a
    child status of `stopped` while the process still lives is **`stopping`**,
    not `stopped`: the child aborting its own turn is not a confirmed stop
 
 The child extension never writes an exit code. A settled turn (`idle`) says the
 *agent* finished; it says nothing about the *process*.
 
+Rex 1.0 restores every session, tab and pane after a server restart with
+unchanged ids, restarting each terminal as a shell. **A restored tab is not the
+run.** The record pins the server instance that launched it (`instance_id` from
+`rex whoami`) — read once at discovery and once more when the record is written
+after the launch, so a restart inside the launch window pins the instance that
+actually hosts the new tab; a server reporting a different instance proves the
+process behind that tab cannot be the child, so the run is `gone` — never
+`exited` with a synthetic exit code, and never `unknown`, because the server
+answered.
+A record without a pin (an older record, or a server that reports no instance
+id) keeps the unchanged rules: a changed endpoint or host id is `stale`, an
+unreachable server is `unknown`.
+
 > Why: [ADR-0001](docs/adr/0001-three-sources-of-truth.md),
-> [ADR-0002](docs/adr/0002-turn-and-process-are-separate-axes.md).
+> [ADR-0002](docs/adr/0002-turn-and-process-are-separate-axes.md),
+> [ADR-0013](docs/adr/0013-a-server-restart-is-terminal.md).
 
 ## Terminal states
 
@@ -63,13 +86,16 @@ terminal: it means the child saw the stop sentinel and aborted its turn, but
 the OS process is still alive and the close was not confirmed — `wait` keeps
 polling until the process really ends (then the outcome is `stopped` with the
 real exit code, or `exited`). Nothing in this package restarts a dead run;
-there is no recovery path. `wait` resolves terminal states immediately:
+there is no recovery path, and a server restart is one: the child ended with
+the old server, and the restored tab must not be mistaken for it. `wait`
+resolves terminal states immediately:
 
 - `idle` → turns finished (turn ≥ 1 and an empty inbox), process alive
 - `stopped` → stopped on purpose (confirmed record, or child-acknowledged stop
   whose process then ended)
 - `exited` → the process ended; `processExitCode` is Rex's `last_exit.exit_code`
-- `gone`, `failed` → the run is no longer manageable
+- `gone`, `failed` → the run is no longer manageable (a restart is a `gone`
+  with the restart detail, and no exit code)
 - `timeout` → deadline passed while non-terminal (including `stopping`)
 
 Aborting the parent `rex_wait` tool is not a wait outcome. It interrupts the
@@ -94,7 +120,8 @@ TUI can be closed (or Pi die in startup) before the first turn; that case is
 reported as failure, matching "after finishing its turns".
 
 > Why: [ADR-0003](docs/adr/0003-stopping-is-not-terminal.md),
-> [ADR-0004](docs/adr/0004-exit-zero-alone-is-not-success.md).
+> [ADR-0004](docs/adr/0004-exit-zero-alone-is-not-success.md),
+> [ADR-0013](docs/adr/0013-a-server-restart-is-terminal.md).
 
 ## Stop semantics
 
@@ -103,6 +130,23 @@ run owns it) or just the window. The record is marked `stopped` — and `--remov
 may delete the run directory — **only after** Rex confirmed the close, or a
 follow-up probe proved the block no longer exists (a client-side timeout may
 still have executed server-side).
+
+A server restart does not make the restored tab unstoppable. The stop validates
+the pinned endpoint and host uncached and accepts the same endpoint and host
+with a different server instance, because the tab Rex restored under the run's
+ids is exactly what `stop` must close; a changed endpoint or host is still
+refused as `stale`. If the restart restored nothing, the ordinary `missing` and
+confirm-by-probe rules apply. An unconfirmed stop keeps the record and its
+`stopError`, exactly as for a live run.
+
+`prune` deletes a record only when its Rex window is gone. For a restarted run
+the restart verdict says nothing about the block — Rex restores tabs under the
+same ids — so `prune` probes the block the record pins: while Rex still holds
+that block the restored window exists and the record is kept, and once Rex
+reports it missing (exit code 3) the record is pruned. An undetermined probe
+fails closed and keeps the record, and a confirmed `stopped` record is
+removable as before. The canonical result contracts do not change: a restart
+still surfaces as `gone` with its detail.
 
 On failure:
 
@@ -242,9 +286,17 @@ Within one process, concurrent `queueMessage` calls interleave the same way.
 
 Probe cost is bounded:
 
-- `whoami` validation is cached per `(endpoint, hostId)` for 10 s per runner
-  instance (failures are not cached); concurrent probes share one in-flight
-  validation;
+- `whoami` validation is cached per `(endpoint, hostId, pinned instance)` for
+  10 s per runner instance (failures are not cached); concurrent probes share
+  one in-flight validation. A cache entry never answers for a different pinned
+  server instance, so a run spawned after a restart cannot lend its successful
+  validation to an older run whose instance ended;
+- the describe path costs a restarted run no block probe: the instance check
+  fails before any probe, and failures are not cached, so every later probing
+  command re-derives the same terminal verdict. Only `prune`'s removal decision
+  asks Rex about the pinned block. A cached success on a read path can still
+  answer for up to one TTL, so a restart is noticed within 10 s of the next
+  probing command;
 - probes run with a concurrency limit of 6;
 - `wait` bounds every Rex call by the remaining wall-clock budget, so one slow
   probe cannot blow past `--for`; an aborted parent wait also cancels its probe
@@ -255,8 +307,15 @@ Probe cost is bounded:
   streaming client has a separate runner because `defaultRunner`'s output cap
   and process timeout are inappropriate for a long-lived event stream.
 
-Mutating operations (`stop`, `open`) still validate uncached — they must not act
-against a server that changed seconds ago.
+Mutating operations (`stop`, `open`, `send`) still validate uncached — they must
+not act against a server that changed seconds ago. `send` classifies the run
+without the cache so a cached pre-restart success cannot make the restored
+tab's shell look like a live child and queue the message into an inbox nothing
+drains. `stop` accepts the same endpoint and host after a restart because it is
+closing the restored tab; `open` reports the restart instead of showing that
+tab. The accounting-aware stop's pre-stop classification also validates
+uncached, so a cached success from before a restart cannot make the dead child
+look live and postpone its finalization.
 
 Widgets use `probe: false`: they read only local files, which means they can
 briefly show a stale `busy`/`idle` for a process that just died. The next
@@ -296,6 +355,15 @@ tool-only accounting extension.
 CLI JSON and tool lifecycle payloads use the canonical fields and adapters in
 `src/contracts.ts`. Pi's standard `usage` and the accounting cursors are
 tool-only extensions: `src/contracts.ts` deliberately has no accounting shape.
+
+`RunView` — the lifecycle's own view, not a published contract — additionally
+carries the raw probe outcome (`probeState`), the record and the status.
+`probeState` exists for the one decision that must tell two `gone` views apart:
+`missing` is a probe that proved the block gone, while `restarted` is a verdict
+about the server instance that still needs its own block probe before `prune`
+may delete a record. The field is deliberately absent from `RunSummary`,
+`RunDetail`, the wait outcome entry and the stop outcome, so a published result
+keeps the canonical field set.
 
 > Why: [ADR-0005](docs/adr/0005-parent-owns-usage-cursors.md),
 > [ADR-0008](docs/adr/0008-finalization-is-decided-before-the-stop.md),
