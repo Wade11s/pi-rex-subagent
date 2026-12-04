@@ -393,7 +393,14 @@ export async function spawnRun(options: SpawnOptions, deps: SpawnDeps = {}): Pro
 		launchArgs: piArgs,
 		parentSessionId: options.parentSessionId,
 		parentRex,
-		rex: { endpoint: location.endpoint, hostId: location.hostId, sessionId: "", windowId: "", blockId: "" },
+		rex: {
+			endpoint: location.endpoint,
+			hostId: location.hostId,
+			...(location.instanceId ? { instanceId: location.instanceId } : {}),
+			sessionId: "",
+			windowId: "",
+			blockId: "",
+		},
 		state: "starting",
 		createdAt,
 		updatedAt: createdAt,
@@ -455,6 +462,7 @@ export async function spawnRun(options: SpawnOptions, deps: SpawnDeps = {}): Pro
 			rex: {
 				endpoint: location.endpoint,
 				hostId: location.hostId,
+				...(location.instanceId ? { instanceId: location.instanceId } : {}),
 				sessionId: launched.sessionId,
 				windowId: launched.windowId,
 				blockId: launched.blockId,
