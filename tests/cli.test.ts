@@ -520,6 +520,22 @@ test("cli maps a Rex server that stopped answering to exit 3", async () => {
 	}
 });
 
+test("cli open reports an unreachable pinned server as exit 3, not a management failure", async () => {
+	const fixture = setup();
+	try {
+		const spawned = JSON.parse((await cli(fixture.env, spawnArgs(fixture, "alpha", "one"))).stdout);
+		// The validation stage of a lifecycle command reaches Rex before any app or
+		// session call does; the same root cause must speak the same exit code.
+		const opened = await cli({ ...fixture.env, FAKE_REX_WHOAMI_DOWN: "1" }, ["open", spawned.handle, "--json"]);
+		assert.equal(opened.code, 3, opened.stderr);
+		assert.match(opened.stderr, /no Rex server is running/);
+		await cli(fixture.env, ["stop", spawned.handle, "--remove", "--json"]);
+	} finally {
+		killStatePids(fixture);
+		fixture.cleanup();
+	}
+});
+
 test("cli open never picks a Rex app whose connection is lost", async () => {
 	const fixture = setup();
 	try {

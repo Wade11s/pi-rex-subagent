@@ -103,6 +103,13 @@ if (process.env.FAKE_REX_DOWN === "1" && command !== "whoami") {
 	fail("Error: no Rex server is running at /tmp/fake-rex.sock", 4);
 }
 
+// A test can make discovery itself fail, to prove a caller that validates before
+// acting maps an unreachable pinned server the same way as one that finds no
+// server later.
+if (process.env.FAKE_REX_WHOAMI_DOWN === "1" && command === "whoami") {
+	fail("Error: no Rex server is running at /tmp/fake-rex.sock, and autostart is disabled", 4);
+}
+
 if (command === "whoami") {
 	emit({
 		endpoint: process.env.FAKE_REX_ENDPOINT ?? "unix:///tmp/fake-rex.sock",

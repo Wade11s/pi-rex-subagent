@@ -812,9 +812,10 @@ const STARTING_GRACE_MS = 5 * 60_000;
 
 /**
  * Whether the record's own terminal is gone, asked of the server the record
- * pins. Only Rex reporting that block missing (exit code 3) proves it: the
- * block call needs no instance validation, no re-pin and no reattachment, and
- * an undetermined probe must fail closed.
+ * pins. Only Rex reporting that block missing proves it — its exit code 3, or
+ * the not-found text an older CLI prints instead. The block call needs no
+ * instance validation, no re-pin and no reattachment, and an undetermined probe
+ * must fail closed.
  */
 async function pinnedBlockGone(record: RunRecord, deps: Deps): Promise<boolean> {
 	const probe = await probeBlock(

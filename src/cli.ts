@@ -434,7 +434,10 @@ try {
 		process.exitCode = error.kind === "unavailable" ? 3 : 1;
 	} else if (error instanceof LifecycleError) {
 		process.stderr.write(`${error.message}\n`);
-		process.exitCode = 1;
+		// A lifecycle command that failed because Rex could not be reached speaks
+		// the same exit code as one that failed inside the adapter, so callers do
+		// not have to know which stage of a command validated the server.
+		process.exitCode = error.kind === "unavailable" ? 3 : 1;
 	} else {
 		process.stderr.write(`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
 		process.exitCode = 1;

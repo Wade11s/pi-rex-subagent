@@ -444,10 +444,10 @@ export async function spawnRun(options: SpawnOptions, deps: SpawnDeps = {}): Pro
 					} catch (error) {
 						// A failed join is retried only when Rex proves the session gone:
 						// a listing that answers without it. The error kind cannot prove
-						// that — every nonzero `rex` exit is `failed`, including the CLI's
-						// own 5 s timeout after the server may have created the window. In
-						// every other case the window may exist, so the run fails instead
-						// of launching a second Child under the same handle.
+						// that — `unavailable` covers both an unreachable server and the
+						// CLI's own 5 s timeout after the server may have created the
+						// window. In every other case the window may exist, so the run
+						// fails instead of launching a second Child under the same handle.
 						if (!(error instanceof RexError)) throw error;
 						const listed = await listSessions(location, runner).catch(() => undefined);
 						if (listed && !listed.some((session) => session.sessionId === sessionId)) continue;
