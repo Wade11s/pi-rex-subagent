@@ -8,6 +8,13 @@ import { runDirFor } from "../src/record.ts";
 
 // Opt-in smoke test against the real local Rex server and a real Pi child TUI.
 // Run with: REX_SUBAGENT_LIVE=1 npm run test:live
+//
+// Deliberate omission: nothing here restarts the Rex server. A live restart
+// would end every tab the person running the test has open, so the restart
+// verdict (`gone` with the restart detail, no exit code) is proven by fixtures
+// only: the scripted runner in tests/lifecycle.test.ts, the restarted fake Rex
+// server in tests/cli.test.ts, and the cross-surface suites. Do not add a live
+// restart assertion.
 const live = process.env.REX_SUBAGENT_LIVE === "1";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

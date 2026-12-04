@@ -504,6 +504,19 @@ npm run test:live # opt-in: real Rex server, real Pi TUI turns (costs API calls)
   terminal. Spawn a new run instead. That includes a server restart: the
   restored tab stays open until `stop` or you close it, and the widget keeps
   showing the restarted child's last local state until a probing command runs.
+- **A server restart fails even a run that had already finished.** A record
+  never learns that its child finished its turns and exited 0 before the
+  restart, so the restart verdict outranks the exit: `wait` reports `gone` —
+  which is failure — and not `exited` with code 0. Nothing is lost: the
+  transcript (`logs`, `rex_logs`) and the child's last usage snapshot stay
+  readable, and `rex_stop` still collects that snapshot as `unconfirmed`. Read
+  the result before respawning: a respawn is a new run with a new handle, and
+  the old one's durable state is what you close out.
+- **The restart verdict is proven by fixtures, not by a live restart.** The
+  deterministic suites drive a restart through a scripted Rex runner, the fake
+  Rex server and the child harness. `tests/live.smoke.test.ts` deliberately
+  asserts no live restart: restarting a real server would end the tabs of the
+  person running the test, so that assertion is left to the fixtures.
 - A run whose server restarted stays `gone` even if a Rex trust rule brings a
   process back into its restored tab: nothing in this package reattaches to it.
 - Runs that share a `group` are tabs of one Rex session within one Pi process:

@@ -771,6 +771,30 @@ test("waitRuns carries the restart detail on the terminal result in both modes",
 	}
 });
 
+test("a restart fails even a run that had already finished its turns", async () => {
+	const temp = tempEnv();
+	try {
+		const record = baseRecord();
+		record.rex = { ...record.rex, instanceId: PINNED_INSTANCE };
+		writeRecord(record, temp.env);
+		// The child finished every turn and Pi exited 0 — before the server restarted.
+		runDir("abc123", temp.env).writeStatus({ state: "idle", turn: 3 });
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(RESTARTED_WHOAMI);
+			return json({ last_exit: { exit_code: 0 } });
+		});
+		const [gone] = await waitRuns(["abc123"], { timeoutMs: 5000, pollMs: 50 }, { runner, env: temp.env });
+		// The verdict is fail closed by decision: a restart means the process is gone,
+		// and no synthetic exit code may ever turn that into a success.
+		assert.equal(gone.outcome, "gone", "the restart verdict outranks an exit it cannot prove");
+		assert.equal(gone.processExitCode, null, "no synthetic exit code is reported");
+		assert.equal(waitOutcomeOk(gone), false, "a gone run is never success, however the child ended");
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("waitRuns resolves on idle and times out on a busy run", async () => {
 	const temp = tempEnv();
 	try {
