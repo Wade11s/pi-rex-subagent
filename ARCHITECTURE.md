@@ -265,8 +265,9 @@ Probe cost is bounded:
   instance (failures are not cached); concurrent probes share one in-flight
   validation;
 - a restarted run costs no block probe: the instance check fails before any
-  probe, and failures are not cached, so the next probing command re-derives
-  the same terminal verdict;
+  probe, and failures are not cached, so every later probing command re-derives
+  the same terminal verdict. A cached success can still answer for up to one
+  TTL, so a restart is noticed within 10 s of the next probing command;
 - probes run with a concurrency limit of 6;
 - `wait` bounds every Rex call by the remaining wall-clock budget, so one slow
   probe cannot blow past `--for`; an aborted parent wait also cancels its probe

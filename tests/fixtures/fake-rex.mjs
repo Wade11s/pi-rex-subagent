@@ -93,7 +93,7 @@ if (process.env.FAKE_REX_FAIL === "1" && command !== "whoami") {
 
 if (command === "whoami") {
 	emit({
-		endpoint: "unix:///tmp/fake-rex.sock",
+		endpoint: process.env.FAKE_REX_ENDPOINT ?? "unix:///tmp/fake-rex.sock",
 		host_id: "host-fake",
 		account: "tester",
 		rex_version: "fake-1",

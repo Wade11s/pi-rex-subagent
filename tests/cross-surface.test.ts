@@ -59,7 +59,7 @@ interface CliResult {
 }
 
 /** A fake Rex server plus a fake child Pi, reached through PATH like a real parent. */
-function setup(parentSessionId = "parent-1"): Fixture {
+function setup(parentSessionId = "parent-1", options: { endpoint?: string } = {}): Fixture {
 	const temp = tempEnv();
 	const statePath = join(temp.dir, "rex-state.json");
 	writeExecutable(
@@ -71,11 +71,22 @@ function setup(parentSessionId = "parent-1"): Fixture {
 		`#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(join(here, "fixtures", "fake-pi-tui.mjs"))} "$@"\n`,
 	);
 	temp.env.FAKE_REX_STATE = statePath;
+	// A test that needs its own server identity gives its fixture its own endpoint,
+	// so ADR-0010's validation cache never answers for another fixture's server.
+	temp.env.FAKE_REX_ENDPOINT = options.endpoint ?? "unix:///tmp/fake-rex.sock";
 	temp.env.PI_SESSION_ID = parentSessionId;
 
 	// The real lifecycle spawns `rex` with the process environment, so the tool
 	// harness and the CLI subprocess must see the same fixture through both.
-	const keys = ["PATH", "HOME", "PI_CODING_AGENT_DIR", "FAKE_REX_STATE", "PI_SESSION_ID", "PI_REX_SUBAGENT_HANDLE"] as const;
+	const keys = [
+		"PATH",
+		"HOME",
+		"PI_CODING_AGENT_DIR",
+		"FAKE_REX_STATE",
+		"FAKE_REX_ENDPOINT",
+		"PI_SESSION_ID",
+		"PI_REX_SUBAGENT_HANDLE",
+	] as const;
 	const previous = new Map<string, string | undefined>();
 	for (const key of keys) {
 		previous.set(key, process.env[key]);
@@ -375,7 +386,8 @@ test("list, status and transcript tool details match the canonical CLI JSON for 
 });
 
 test("a restarted server reads as gone through both surfaces and refuses messages", async () => {
-	const fixture = setup();
+	// A unique endpoint keeps an earlier fixture's cached validation out of this one.
+	const fixture = setup("parent-1", { endpoint: `unix:///tmp/fake-rex-restart-${process.pid}.sock` });
 	const parent = tools(fixture.env, fixture.dir);
 	try {
 		await parent.start();
