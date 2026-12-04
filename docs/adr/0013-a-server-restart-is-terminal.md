@@ -44,7 +44,10 @@ pin, no new outcome.
   it and writes nothing. Both follow from `gone` already being terminal
   ([ADR-0003](0003-stopping-is-not-terminal.md)).
 - The describe path reports the restart instead of swallowing the validation
-  failure as `unknown`, and a restarted run costs no block probe.
+  failure as `unknown`, and that verdict replaces the block probe, so
+  describing a restarted run costs no block call. Only `prune`'s removal
+  decision asks Rex about the pinned block, because the verdict says nothing
+  about whether Rex restored a tab.
 - Children do not report a resume command: the launcher removes Pi's Program
   Resume token from the child's environment, so a restored tab is a plain shell
   carrying the run's title rather than an unmanaged Pi. This is the sub-decision
@@ -57,5 +60,10 @@ pin, no new outcome.
 - Older servers and older records are untouched: without a pinned instance there
   is nothing to compare, so no run turns `gone` on upgrade.
 - The restored tab, when Rex restored one, stays until `stop` or the user closes
-  it; a restart that restored nothing reads as `missing` and the existing paths
-  apply.
+  it. A restart that restored nothing is still reported as `restarted`: the
+  verdict answers for the server instance, not for the block, and describing a
+  pinned run never yields `missing`. `prune` therefore asks Rex about the pinned
+  block itself — the record is kept while that block exists and removed once
+  Rex reports it missing (exit code 3), while an undetermined probe keeps it —
+  and `stop` reaches the ordinary confirm-by-probe path when there is no tab to
+  close.

@@ -382,8 +382,10 @@ function agentTurnDisplay(record: RunRecord, status: RunStatus | undefined): Dis
  *  4. probe restarted → the pinned server restarted since launch, so the child
  *                      ended with it; terminal without an exit code, even when
  *                      a restored tab and a stale busy/idle status suggest
- *                      otherwise. Below missing, because a restart that
- *                      restored nothing is missing.
+ *                      otherwise. Ordered below missing because a block Rex no
+ *                      longer holds is gone whatever the server did, but the
+ *                      restart verdict replaces the block probe, so describing
+ *                      a pinned run reports restarted and never missing.
  *  5. probe exited   → the OS process ended; terminal, with its real exit code,
  *                      even when a stale status.json still claims busy/idle.
  *                      If the child had acknowledged a stop, this counts as a

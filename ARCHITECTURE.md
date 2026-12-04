@@ -43,8 +43,13 @@ precedence (first match wins):
 3. probe `missing` → `gone`: the Rex resources no longer exist
 4. probe `restarted` → `gone`: the pinned server instance restarted since the
    launch, so the child ended with the old server. Terminal, with **no** exit
-   code — none exists — and a detail that says the server restarted. It is
-   below `missing`, because a restart that restored nothing is `missing`
+   code — none exists — and a detail that says the server restarted. It sits
+   below `missing` because a block Rex no longer holds is gone whatever the
+   server did. Describing a pinned run never yields both: the restart verdict
+   comes from the failed instance check, which replaces the block probe, so
+   such a run is reported as `restarted` and never as `missing`. Only a block
+   probe made for its own reason — `prune` asking whether the restored tab
+   still exists — can observe a restarted run whose block is gone
 5. probe `exited` → terminal, carrying the **real** exit code — even if a stale
    `status.json` still claims `busy` or `idle`. If the child had acknowledged
    the stop sentinel, this counts as a completed `stopped` instead
