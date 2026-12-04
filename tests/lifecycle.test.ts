@@ -5,6 +5,7 @@ import test from "node:test";
 import { UsageError, buildMessage, buildPiArgs, spawnRun } from "../src/launch.ts";
 import {
 	describeRun,
+	doctor,
 	listRuns,
 	openRun,
 	pruneRuns,
@@ -71,7 +72,8 @@ interface FakeSession {
 /** How the reply to a `rex window new` that already acted on the server is lost. */
 type LostReply = "timeout" | "unreadable" | "exit";
 
-const LOST_REPLY_KIND: Record<LostReply, RexFailureKind> = { timeout: "unavailable", unreadable: "invalid", exit: "failed" };
+// A client-side timeout and Rex's own exit code 4 both mean no server answered.
+const LOST_REPLY_KIND: Record<LostReply, RexFailureKind> = { timeout: "unavailable", unreadable: "invalid", exit: "unavailable" };
 
 /** What the real `rex` CLI prints when its own 5 s `--timeout` gives up. */
 const CLI_TIMEOUT: CommandRunResult = {
@@ -1473,6 +1475,51 @@ test("stopRun confirms via probe when the close command fails but the window is 
 	}
 });
 
+test("stopRun confirms a stop whose target Rex already forgot", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			// Rex answers with its stable "target not found", whatever the message says.
+			if (cmd[0] === "kill") return result({ code: 3, stderr: "Error: nothing to kill" });
+			return result({ code: 1, stderr: "unexpected" });
+		});
+		const stopped = await stopRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(stopped.stopped, true);
+		assert.equal(readRecord("abc123", temp.env)?.state, "stopped");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("stopRun stays unconfirmed while no server answers", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "session" && cmd[1] === "inspect") {
+				return json({ windows: [{ window_id: "window:1", layers: [{ blocks: [{ block_id: "block:1" }] }] }] });
+			}
+			// Exit code 4: the close and the confirming probe never reach a server.
+			return result({ code: 4, stderr: "Error: connecting to Rex server … timed out" });
+		});
+		const stopped = await stopRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(stopped.stopped, false);
+		assert.equal(stopped.removed, false);
+		assert.match(stopped.detail ?? "", /timed out/);
+		assert.equal(readRecord("abc123", temp.env)?.state, "running", "an unanswered server proves nothing");
+	} finally {
+		temp.cleanup();
+	}
+});
+
 test("stopRun clears a previous stopError once the retry succeeds", async () => {
 	const temp = tempEnv();
 	try {
@@ -1517,6 +1564,52 @@ test("openRun refuses to guess between several Rex apps", async () => {
 		assert.equal(opened.clientId, "client:2");
 		const select = runner.calls.map((call) => rexCommand(call.args)).find((cmd) => cmd.includes("session.select"));
 		assert.deepEqual(select, ["-C", "client:2", "do", "session.select", "session_id=session:1", "window_id=window:1"]);
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("openRun skips a Rex app whose connection is lost", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "client") {
+				return json({
+					clients: [
+						{ client_id: "client:live", connection_state: "connected", info: { kind: "app", label: "Live" } },
+						{ client_id: "client:dead", connection_state: "lost", info: { kind: "app", label: "Dead" } },
+					],
+				});
+			}
+			return result({ code: 0 });
+		});
+		const opened = await openRun("abc123", {}, { runner, env: temp.env });
+		assert.equal(opened.clientId, "client:live", "a lost app neither counts as a second app nor gets selected");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("openRun refuses when the only Rex app's connection is lost", async () => {
+	const temp = tempEnv();
+	try {
+		writeRecord(baseRecord(), temp.env);
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json(WHOAMI);
+			if (cmd[0] === "client") {
+				return json({
+					clients: [{ client_id: "client:dead", connection_state: "lost", info: { kind: "app", label: "Dead" } }],
+				});
+			}
+			return result({ code: 0 });
+		});
+		await assert.rejects(() => openRun("abc123", {}, { runner, env: temp.env }), /no Rex app is connected/);
+		const selected = runner.calls.some((call) => rexCommand(call.args).includes("session.select"));
+		assert.equal(selected, false, "a dead app must never be asked to show the run");
 	} finally {
 		temp.cleanup();
 	}
@@ -1588,6 +1681,34 @@ test("listRuns validates the pinned server once for many runs", async () => {
 		assert.equal(whoamiCalls.length, 1, `expected one whoami, got ${whoamiCalls.length}`);
 		const probes = runner.calls.filter((call) => rexCommand(call.args)[0] === "block");
 		assert.equal(probes.length, 4, "every run is still probed individually");
+	} finally {
+		temp.cleanup();
+	}
+});
+
+test("doctor reports the Rex server version and API revision", async () => {
+	const temp = tempEnv();
+	try {
+		const runner = fakeRunner((_command, args) => {
+			const cmd = rexCommand(args);
+			if (cmd[0] === "whoami") return json({ ...WHOAMI, rex_version: "1.0.1", api_revision: 31 });
+			if (cmd[0] === "ls") return json({ sessions: [] });
+			if (cmd[0] === "client") {
+				return json({
+					clients: [
+						{ client_id: "client:1", connection_state: "connected", info: { kind: "app", label: "Rex" } },
+						{ client_id: "client:2", connection_state: "lost", info: { kind: "app", label: "Dead" } },
+					],
+				});
+			}
+			return result({ code: 1, stderr: "unexpected" });
+		});
+		const report = await doctor({ runner, env: temp.env });
+		assert.equal(report.rexVersion, "1.0.1");
+		assert.equal(report.apiRevision, 31);
+		assert.equal(report.version, "1.0.1", "the existing version field keeps its meaning");
+		assert.deepEqual(report.apps, ["Rex"], "a lost app is not reported as connected");
+		assert.equal(report.setup.status, "missing");
 	} finally {
 		temp.cleanup();
 	}

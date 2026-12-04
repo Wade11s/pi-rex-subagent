@@ -57,9 +57,11 @@ Install the pi-rex-subagent extension for me:
 Remote Rex servers are refused on purpose: a subagent must not land on another
 machine by accident.
 
-Rex Server 1.0.1 (API revision 31) is the verified baseline. Older servers work
-the same; they simply do not report a server instance, so runs launched by them
-are never classified as restarted.
+Rex Server 1.0.1 (API revision 31) is the verified baseline; `rex-subagent doctor`
+prints the version and API revision of the server it found, so you can compare
+the two. Older servers work the same: they simply do not report a server
+instance, so runs launched by them are never classified as restarted, and
+`doctor` prints `-` for the fields they omit.
 
 ## Install
 

@@ -27,9 +27,15 @@ function emit(value) {
 	process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-function fail(message) {
+function fail(message, code = 1) {
 	process.stderr.write(`${message}\n`);
-	process.exit(1);
+	process.exit(code);
+}
+
+// Rex exits 3 for a target that is not found. A test can ask for a message that
+// says so in other words, to prove the adapter acts on the code and not on text.
+function targetNotFound(message) {
+	fail(process.env.FAKE_REX_REWORDED_ERRORS === "1" ? "Error: request dropped" : message, 3);
 }
 
 function alive(pid) {
@@ -79,7 +85,7 @@ function killBlock(blockId) {
 
 function sessionOf(sessionId) {
 	const session = state.sessions.find((entry) => entry.session_id === sessionId);
-	if (!session) fail(`session target "${sessionId}" not found`);
+	if (!session) targetNotFound(`session target "${sessionId}" not found`);
 	return session;
 }
 
@@ -91,12 +97,19 @@ if (process.env.FAKE_REX_FAIL === "1" && command !== "whoami") {
 	fail("server is down");
 }
 
+// Exit code 4 is what the real CLI returns when no server answers: whoami still
+// answers so a caller gets past discovery, but every other call finds no server.
+if (process.env.FAKE_REX_DOWN === "1" && command !== "whoami") {
+	fail("Error: no Rex server is running at /tmp/fake-rex.sock", 4);
+}
+
 if (command === "whoami") {
 	emit({
 		endpoint: process.env.FAKE_REX_ENDPOINT ?? "unix:///tmp/fake-rex.sock",
 		host_id: "host-fake",
 		account: "tester",
-		rex_version: "fake-1",
+		rex_version: "1.0.1",
+		api_revision: 31,
 		pid: process.pid,
 		// A restart keeps endpoint, host and every session, and changes only this.
 		instance_id: state.instanceId ?? "instance:fake-1",
@@ -143,7 +156,7 @@ if (command === "whoami") {
 	const closing = session.windows.find((window) => window.window_id === windowId);
 	const before = session.windows.length;
 	session.windows = session.windows.filter((window) => window.window_id !== windowId);
-	if (session.windows.length === before) fail(`window target "${windowId}" not found`);
+	if (session.windows.length === before) targetNotFound(`window target "${windowId}" not found`);
 	for (const blockId of closing.block_ids) killBlock(blockId);
 	save();
 } else if (command === "session" && sub === "inspect") {
@@ -163,7 +176,7 @@ if (command === "whoami") {
 	const blockIndex = tail.indexOf("-b");
 	const blockId = tail[blockIndex + 1];
 	const owned = session.windows.some((window) => window.block_ids.includes(blockId));
-	if (!owned) fail(`block target "${blockId}" not found`);
+	if (!owned) targetNotFound(`block target "${blockId}" not found`);
 	const pid = state.pid[blockId];
 	if (pid && alive(pid)) emit({ last_exit: null, child: { pid } });
 	else emit({ last_exit: { exit_code: 0 } });
