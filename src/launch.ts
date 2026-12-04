@@ -69,6 +69,14 @@ export class UsageError extends Error {}
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
+ * Names a caller must not set through `extraEnv`. `OSC7577_TOKEN` is Rex's
+ * Program Resume token: the launcher unsets it after the `extraEnv` exports so
+ * Rex never saves the child Pi, and silently dropping a caller's value would
+ * hide that from them.
+ */
+const PROTECTED_ENV_KEYS = new Set(["OSC7577_TOKEN"]);
+
+/**
  * Refuse an `extraEnv` key that is not a shell identifier. Keys are exported
  * unquoted, so a key containing `;`, whitespace or other shell syntax would run
  * arbitrary commands in the child tab before Pi starts.
@@ -76,6 +84,11 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function assertValidEnvKeys(extraEnv: Record<string, string> | undefined): void {
 	for (const key of Object.keys(extraEnv ?? {})) {
 		if (!ENV_KEY.test(key)) throw new UsageError(`invalid environment variable name: ${key}`);
+		if (PROTECTED_ENV_KEYS.has(key)) {
+			throw new UsageError(
+				`${key} cannot be set through extraEnv: the launcher unsets Rex's Program Resume token so Rex never saves the child Pi`,
+			);
+		}
 	}
 }
 

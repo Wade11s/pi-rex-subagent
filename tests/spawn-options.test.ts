@@ -345,6 +345,29 @@ test("invalid extraEnv keys are rejected by both surfaces before a run record ex
 		assert.equal(result.isError, true);
 		assert.match(result.content[0]?.text ?? "", /invalid environment variable name/);
 		assert.deepEqual(listRecords(fixture.env), []);
+
+		// The launcher unsets the Program Resume token after the extraEnv exports,
+		// so accepting it would silently ignore the caller and weaken the guarantee
+		// that Rex can never resume a child Pi.
+		const protectedKey = "OSC7577_TOKEN";
+		const cliProtected = await cli(fixture.env, [
+			"spawn",
+			"--cwd",
+			fixture.dir,
+			"--prompt",
+			"x",
+			"--env",
+			`${protectedKey}=1`,
+			"--json",
+		]);
+		assert.equal(cliProtected.code, 2, cliProtected.stderr);
+		assert.match(cliProtected.stderr, /OSC7577_TOKEN/);
+		assert.deepEqual(listRecords(fixture.env), []);
+
+		const protectedTool = await spawnViaTool(fixture, { prompt: "x", extraEnv: { [protectedKey]: "1" } });
+		assert.equal(protectedTool.result.isError, true);
+		assert.match(protectedTool.result.content[0]?.text ?? "", /OSC7577_TOKEN/);
+		assert.deepEqual(listRecords(fixture.env), []);
 	} finally {
 		fixture.cleanup();
 	}

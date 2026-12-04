@@ -228,7 +228,9 @@ and `PI_CODING_AGENT_DIR` — so anything else the task needs (tokens, config
 locations) must be passed explicitly with `--env`. The extra pairs are applied
 after those built-ins, so they can override `PATH`, `HOME` or
 `PI_CODING_AGENT_DIR`. Keys must be shell identifiers
-(`[A-Za-z_][A-Za-z0-9_]*`).
+(`[A-Za-z_][A-Za-z0-9_]*`), and `OSC7577_TOKEN` is refused: the launcher unsets
+Rex's Program Resume token so Rex never saves the child Pi, and a silently
+dropped value would hide that.
 
 `send` refuses runs that are `stopped`, `gone` or `exited`: nothing would ever
 consume the message. When Rex cannot be reached to confirm the process, the
