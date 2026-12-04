@@ -236,6 +236,15 @@ test("cli reports a restarted server as gone, refuses messages, and manages the 
 	}
 });
 
+test("the fake Rex restart helper reports why a restart failed", async () => {
+	// The fixture refuses to run without its state file. The helper must surface
+	// that instead of only an exit code, and it must never hang a suite.
+	await assert.rejects(
+		() => restartFakeRex({ FAKE_REX_STATE: "" }),
+		(error: unknown) => error instanceof Error && /FAKE_REX_STATE is not set/.test(error.message),
+	);
+});
+
 test("cli logs --json returns a structured transcript and keeps the text output", async () => {
 	const fixture = setup();
 	try {
